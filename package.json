@@ -1,0 +1,13 @@
+{
+  "name": "enem-simulador",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Plataforma local de simulados e acompanhamento do ENEM",
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "test": "node --disable-warning=ExperimentalWarning --test"
+  },
+  "engines": {
+    "node": ">=22.5"
+  }
+}
