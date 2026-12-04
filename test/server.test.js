@@ -4,13 +4,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
+const serverModule = require('../src/server');
 const {
   createDatabase,
   createServer,
   createTursoDatabase,
   TursoDatabase,
   validateQuestion,
-} = require('../src/server');
+} = serverModule;
 
 function question(index, area) {
   return {
@@ -29,6 +30,12 @@ function question(index, area) {
     area,
   };
 }
+
+test('exports a default function for Vercel while keeping local server helpers available', () => {
+  assert.equal(typeof serverModule, 'function');
+  assert.equal(typeof serverModule.createServer, 'function');
+  assert.equal(typeof serverModule.createDatabase, 'function');
+});
 
 test('importa questões com proveniência, monta a prova completa e só libera o gabarito ao finalizar', async (t) => {
   const db = createDatabase(':memory:');

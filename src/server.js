@@ -1396,4 +1396,42 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createDatabase, createTursoDatabase, createServer, validateQuestion, TursoDatabase };
+let vercelServerPromise;
+
+async function vercelHandler(request, response) {
+  try {
+    if (!vercelServerPromise) {
+      vercelServerPromise = createTursoDatabase()
+        .then((db) => createServer({
+          db,
+          requireAdminToken: true,
+          serverless: true,
+          aiEnabled: false,
+        }))
+        .catch((error) => {
+          vercelServerPromise = undefined;
+          throw error;
+        });
+    }
+    const server = await vercelServerPromise;
+    await new Promise((resolve) => {
+      response.once('finish', resolve);
+      response.once('close', resolve);
+      server.emit('request', request, response);
+    });
+  } catch (error) {
+    console.error(error);
+    if (!response.headersSent && !response.destroyed) {
+      response.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+      response.end(JSON.stringify({ error: 'Não foi possível iniciar a API. Confira as variáveis de ambiente da Vercel.' }));
+    }
+  }
+}
+
+module.exports = Object.assign(vercelHandler, {
+  createDatabase,
+  createTursoDatabase,
+  createServer,
+  validateQuestion,
+  TursoDatabase,
+});
