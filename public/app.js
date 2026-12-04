@@ -54,6 +54,25 @@ async function api(url, options = {}) {
   return data;
 }
 
+async function adminApi(url, options = {}) {
+  let token = sessionStorage.getItem('clareia-admin-token');
+  if (!token) {
+    token = window.prompt('Digite a chave administrativa configurada na Vercel.');
+    if (!token) throw new Error('A chave administrativa é necessária para essa ação.');
+  }
+  try {
+    const result = await api(url, {
+      ...options,
+      headers: { ...(options.headers || {}), 'x-admin-token': token },
+    });
+    sessionStorage.setItem('clareia-admin-token', token);
+    return result;
+  } catch (error) {
+    if (error.status === 401) sessionStorage.removeItem('clareia-admin-token');
+    throw error;
+  }
+}
+
 function notify(message, type = 'success') {
   clearTimeout(state.toastTimer);
   toastElement.textContent = message;
@@ -239,8 +258,8 @@ async function renderAdmin() {
     app.innerHTML = `<div class="page-heading"><div class="eyebrow">Acervo e qualidade</div><h1>Banco de questões</h1><p>Gerencie um acervo de questões reais com proveniência e autorização documentadas.</p></div>
       <div class="admin-grid">
         <section class="panel admin-card sync-card">
-          <div class="sync-heading"><div><h2>Sincronizar com a API ENEM</h2><p>Importa as edições atualmente disponíveis (2009–2023) com enunciados, alternativas, gabaritos e imagens. O processo roda em segundo plano e respeita a limitação de requisições da API.</p></div>
-            <button class="button" type="button" id="sync-enem-button">Sincronizar banco</button>
+          <div class="sync-heading"><div><h2>Sincronizar com a API ENEM</h2><p>${syncStatus.syncAvailable ? 'Importa as edições atualmente disponíveis (2009–2023) com enunciados, alternativas, gabaritos e imagens. O processo roda em segundo plano e respeita a limitação de requisições da API.' : 'A sincronização em segundo plano não está disponível na Vercel. Use a importação de arquivo JSON abaixo.'}</p></div>
+            <button class="button" type="button" id="sync-enem-button" data-sync-available="${syncStatus.syncAvailable}" ${syncStatus.syncAvailable ? '' : 'disabled'}>Sincronizar banco</button>
           </div>
           <div class="helper">Fonte: <a href="https://docs.enem.dev/introduction" target="_blank" rel="noreferrer">enem.dev</a> · licença dos dados informada pela API: GPL-2.0. As questões são guardadas localmente com referência de fonte/licença. A sincronização pode levar alguns minutos.</div>
           <div id="enem-sync-status" role="status"></div>
@@ -278,7 +297,12 @@ function renderEnemSyncStatus(job) {
   const container = document.querySelector('#enem-sync-status');
   const button = document.querySelector('#sync-enem-button');
   if (!container || !button) return;
-  button.disabled = Boolean(job && job.status === 'running');
+  const syncAvailable = button.dataset.syncAvailable !== 'false';
+  button.disabled = !syncAvailable || Boolean(job && job.status === 'running');
+  if (!syncAvailable) {
+    container.innerHTML = '<div class="empty-state sync-empty">Na Vercel, importe um arquivo JSON autorizado para adicionar questões.</div>';
+    return;
+  }
   if (!job) {
     container.innerHTML = '<div class="empty-state sync-empty">Nenhuma sincronização realizada ainda. Inicie para consultar as edições disponíveis.</div>';
     return;
@@ -319,7 +343,7 @@ async function startEnemSync() {
   const button = document.querySelector('#sync-enem-button');
   if (button) button.disabled = true;
   try {
-    const { job } = await api('/api/admin/sync-enem', { method: 'POST', body: '{}' });
+    const { job } = await adminApi('/api/admin/sync-enem', { method: 'POST', body: '{}' });
     renderEnemSyncStatus(job);
     watchEnemSync();
   } catch (error) {
@@ -352,7 +376,7 @@ async function importQuestions(event) {
   summary.textContent = 'Validando o arquivo...';
   try {
     const payload = JSON.parse(document.querySelector('#import-json').value);
-    const result = await api('/api/admin/import', { method: 'POST', body: JSON.stringify(payload) });
+    const result = await adminApi('/api/admin/import', { method: 'POST', body: JSON.stringify(payload) });
     summary.textContent = `Importadas: ${result.imported}. Duplicadas ignoradas: ${result.skippedAsDuplicates}.`;
     notify('Importação concluída.');
     renderAdmin();

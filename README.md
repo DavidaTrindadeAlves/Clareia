@@ -5,11 +5,12 @@ Aplicação web local, em português, para fazer simulados, corrigir respostas e
 ## Requisitos e execução
 
 - Node.js 22.5 ou mais recente (usa o módulo SQLite integrado ao Node).
-- Não requer pacotes externos nem uma conta em serviços de terceiros.
+- A execução local não requer uma conta em serviços externos. As dependências do projeto são instaladas pelo npm.
 
 Na pasta `Enem`, execute:
 
 ```powershell
+npm install
 npm start
 ```
 
@@ -105,13 +106,27 @@ Este projeto é uma aplicação local de usuário único: não possui cadastro/l
 
 Além da API, a importação manual recebe JSON estruturado e não extrai PDFs. A aplicação não calcula TRI oficial.
 
+### Uso publicado na internet
+
+O modo padrão continua sendo local. Quando hospedado na Vercel, o backend usa um banco Turso configurado por `TURSO_DATABASE_URL` e `TURSO_AUTH_TOKEN`. Configure também `ADMIN_TOKEN` como variável secreta na Vercel para proteger a importação de questões. Não coloque esses valores no repositório.
+
+O banco Turso começa vazio: `data/enem.sqlite` é local e não é enviado ao GitHub nem copiado automaticamente. Os dados criados na versão hospedada ficam compartilhados entre todos os visitantes, inclusive respostas e redações. A sincronização longa com enem.dev e a IA que depende do Ollama local não ficam disponíveis na Vercel; use a importação JSON para carregar questões.
+
+Para publicar na Vercel:
+
+1. Crie um banco no Turso e obtenha a URL e o token de autenticação.
+2. Em **Vercel → Project → Settings → Environment Variables**, configure `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` e `ADMIN_TOKEN` para o ambiente **Production**.
+3. Gere uma chave administrativa forte no PowerShell com `node -p "require('node:crypto').randomBytes(32).toString('hex')"` e cadastre o resultado como `ADMIN_TOKEN`. Não compartilhe essa chave.
+4. Faça um novo deploy. A tela de administração pedirá a chave ao importar um arquivo JSON.
+5. Importe as questões autorizadas; o banco recém-criado não recebe automaticamente o conteúdo do SQLite local.
+
 ## API local
 
 - `GET /api/dashboard` — resumo e histórico.
 - `GET /api/admin/stats` — distribuição do banco.
 - `GET /api/admin/sync-enem` — andamento da última sincronização.
-- `POST /api/admin/sync-enem` — iniciar sincronização da API enem.dev.
-- `POST /api/admin/import` — validar e importar JSON.
+- `POST /api/admin/sync-enem` — iniciar sincronização da API enem.dev no modo local.
+- `POST /api/admin/import` — validar e importar JSON; na Vercel, exige o cabeçalho `x-admin-token`.
 - `POST /api/exams` com `{"day":1,"language":"espanhol"}` ou `{"day":2}` — montar uma prova completa.
 - `GET /api/exams/:id` — retomar prova; antes do término não retorna gabarito.
 - `PUT /api/exams/:id/answers` — salvar `{ "position": 1, "selectedAnswer": "A", "marked": true }`; os campos podem ser atualizados separadamente.

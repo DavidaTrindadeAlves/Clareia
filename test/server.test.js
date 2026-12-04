@@ -4,7 +4,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
-const { createDatabase, createServer, validateQuestion } = require('../server');
+const {
+  createDatabase,
+  createServer,
+  createTursoDatabase,
+  TursoDatabase,
+  validateQuestion,
+} = require('../src/server');
 
 function question(index, area) {
   return {
@@ -520,4 +526,128 @@ test('sincroniza edições paginadas da API com variantes de idioma e imagens', 
   assert.equal(Object.hasOwn(englishExam.questions[0], 'answerKey'), false);
   const statsResponse = await fetch(`${baseUrl}/api/admin/stats`);
   assert.equal((await statsResponse.json()).questionCount, 95);
+});
+
+test('protects cloud administration and reports unavailable Vercel-only features', async (t) => {
+  const db = createDatabase(':memory:');
+  const server = createServer({
+    db,
+    adminToken: 'test-admin-key',
+    requireAdminToken: true,
+    serverless: true,
+    aiEnabled: false,
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const denied = await fetch(`${baseUrl}/api/admin/import`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(denied.status, 401);
+
+  const imported = await fetch(`${baseUrl}/api/admin/import`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-admin-token': 'test-admin-key' },
+    body: JSON.stringify({
+      source: 'Fonte autorizada de teste',
+      licenseReference: 'Autorização de teste',
+      questions: [question(1, 'linguagens')],
+    }),
+  });
+  assert.equal(imported.status, 200);
+  assert.deepEqual(await imported.json(), { imported: 1, skippedAsDuplicates: 0 });
+
+  const syncStatus = await fetch(`${baseUrl}/api/admin/sync-enem`);
+  assert.deepEqual(await syncStatus.json(), { job: null, syncAvailable: false });
+
+  const aiStatus = await fetch(`${baseUrl}/api/ai/status`);
+  assert.equal((await aiStatus.json()).available, false);
+});
+
+test('adapts Turso query results and named parameters', async () => {
+  const calls = [];
+  const client = {
+    async execute(statement) {
+      calls.push(statement);
+      return {
+        rows: [{ id: 'question-1' }],
+        rowsAffected: 1,
+        lastInsertRowid: 1,
+      };
+    },
+  };
+  const db = new TursoDatabase(client);
+
+  assert.deepEqual(await db.prepare('SELECT id FROM questions WHERE id = ?').get('question-1'), {
+    id: 'question-1',
+  });
+  assert.deepEqual(await db.prepare('INSERT INTO questions (id) VALUES (@id)').run({ id: 'question-1' }), {
+    changes: 1,
+    lastInsertRowid: 1,
+  });
+  assert.deepEqual(calls.map((call) => call.args), [
+    ['question-1'],
+    { id: 'question-1' },
+  ]);
+});
+
+test('runs imports and exam creation through the Turso-compatible database adapter', async (t) => {
+  const previousUrl = process.env.TURSO_DATABASE_URL;
+  const previousToken = process.env.TURSO_AUTH_TOKEN;
+  process.env.TURSO_DATABASE_URL = 'file::memory:';
+  process.env.TURSO_AUTH_TOKEN = 'local-test-token';
+  let db;
+  let server;
+  t.after(async () => {
+    if (server) await new Promise((resolve) => server.close(resolve));
+    if (db) await db.close();
+    if (typeof previousUrl === 'undefined') delete process.env.TURSO_DATABASE_URL;
+    else process.env.TURSO_DATABASE_URL = previousUrl;
+    if (typeof previousToken === 'undefined') delete process.env.TURSO_AUTH_TOKEN;
+    else process.env.TURSO_AUTH_TOKEN = previousToken;
+  });
+
+  db = await createTursoDatabase();
+  server = createServer({
+    db,
+    adminToken: 'test-admin-key',
+    requireAdminToken: true,
+    serverless: true,
+    aiEnabled: false,
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const questions = [
+    ...Array.from({ length: 45 }, (_, index) => question(index + 1, 'linguagens')),
+    ...Array.from({ length: 45 }, (_, index) => question(index + 1, 'humanas')),
+  ];
+
+  const imported = await fetch(`${baseUrl}/api/admin/import`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-admin-token': 'test-admin-key',
+    },
+    body: JSON.stringify({
+      source: 'Fonte autorizada de teste',
+      licenseReference: 'Autorização de teste',
+      questions,
+    }),
+  });
+  assert.equal(imported.status, 200);
+  assert.deepEqual(await imported.json(), { imported: 90, skippedAsDuplicates: 0 });
+
+  const examResponse = await fetch(`${baseUrl}/api/exams`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ day: 1 }),
+  });
+  assert.equal(examResponse.status, 201);
+  assert.equal((await examResponse.json()).questions.length, 90);
 });

@@ -4,8 +4,11 @@
   "private": true,
   "description": "Plataforma local de simulados e acompanhamento do ENEM",
   "scripts": {
-    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "start": "node --disable-warning=ExperimentalWarning src/server.js",
     "test": "node --disable-warning=ExperimentalWarning --test"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.18.0"
   },
   "engines": {
     "node": ">=22.5"
