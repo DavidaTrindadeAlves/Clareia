@@ -188,7 +188,7 @@ function activateUser(user) {
   if (state.view === 'auth') setView('home');
 }
 
-function renderAuth(mode = 'login', message = '') {
+function renderAuth(mode = 'login', message = '', { allowResendConfirmation = false } = {}) {
   const appShell = document.querySelector('.app-shell');
   const heading = {
     login: ['Boas-vindas de volta', 'Entre para continuar sua preparação.'],
@@ -234,10 +234,10 @@ function renderAuth(mode = 'login', message = '') {
       <button class="button auth-submit" type="submit">${buttonLabel}</button>
     </form>`;
   } else {
-    formMarkup = `<button class="button auth-submit" type="button" data-auth-mode="login">Voltar para entrar</button>`;
+    formMarkup = `${allowResendConfirmation ? '<button class="button auth-submit" type="button" data-auth-action="resend-confirmation">Reenviar email de confirmação</button>' : ''}<button class="button auth-submit" type="button" data-auth-mode="login">Voltar para entrar</button>`;
   }
   const links = mode === 'login'
-    ? '<div class="auth-links"><button type="button" data-auth-mode="recover">Esqueci minha senha</button><span>Não tem conta? <button type="button" data-auth-mode="signup">Criar conta</button></span></div>'
+    ? '<div class="auth-links"><button type="button" data-auth-mode="recover">Esqueci minha senha</button><button type="button" data-auth-action="resend-confirmation">Reenviar confirmação de email</button><span>Não tem conta? <button type="button" data-auth-mode="signup">Criar conta</button></span></div>'
     : mode === 'signup' || mode === 'recover'
       ? '<div class="auth-links"><span>Já tem conta? <button type="button" data-auth-mode="login">Entrar</button></span></div>'
       : '';
@@ -311,7 +311,9 @@ async function submitAuthForm(event) {
       });
       if (error) throw new Error(error.message);
       if (isConfirmedUser(data.user) && data.session) activateUser(data.user);
-      else renderAuth('check-email', `Enviamos um link de confirmação para ${email}. Confirme o endereço para liberar sua conta.`);
+      else renderAuth('check-email', `Enviamos um link de confirmação para ${email}. Confirme o endereço para liberar sua conta.`, {
+        allowResendConfirmation: true,
+      });
     } else if (mode === 'recover') {
       const { error } = await state.authClient.auth.resetPasswordForEmail(email, {
         redirectTo: `${window.location.origin}/?auth=recovery`,
@@ -346,6 +348,23 @@ async function initializeApp() {
     if (!window.ClareiaAuth?.createClient || !authConfig.supabaseUrl || !authConfig.supabaseAnonKey) {
       throw new Error('A configuração de autenticação está incompleta. Confira as variáveis do Supabase na Vercel.');
     }
+    const callbackParams = [
+      new URLSearchParams(window.location.search),
+      new URLSearchParams(window.location.hash.slice(1)),
+    ];
+    const callbackError = callbackParams
+      .map((params) => ({
+        error: params.get('error'),
+        code: params.get('error_code'),
+      }))
+      .find(({ error, code }) => error || code);
+    if (callbackError) {
+      const callbackUrl = new URL(window.location.href);
+      ['error', 'error_code', 'error_description'].forEach((key) => callbackUrl.searchParams.delete(key));
+      const callbackHash = new URLSearchParams(callbackUrl.hash.slice(1));
+      if (callbackHash.has('error') || callbackHash.has('error_code')) callbackUrl.hash = '';
+      window.history.replaceState({}, '', `${callbackUrl.pathname}${callbackUrl.search}${callbackUrl.hash}`);
+    }
     state.authClient = window.ClareiaAuth.createClient(authConfig.supabaseUrl, authConfig.supabaseAnonKey, {
       auth: { flowType: 'pkce', persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
     });
@@ -372,6 +391,13 @@ async function initializeApp() {
         return;
       }
       await state.authClient.auth.signOut();
+    }
+    if (callbackError) {
+      const expiredLink = callbackError.code === 'otp_expired';
+      renderAuth('login', expiredLink
+        ? 'Este link de confirmação expirou ou já foi usado. Digite seu email e solicite um novo link abaixo.'
+        : 'Não foi possível confirmar o email. Você pode solicitar um novo link abaixo.');
+      return;
     }
     if (isRecoveryFlow) {
       renderAuth('login', 'Esse link de recuperação expirou ou já foi usado. Solicite outro.');
@@ -1142,6 +1168,32 @@ document.addEventListener('click', async (event) => {
   if (authAction?.dataset.authAction === 'logout') {
     event.preventDefault();
     await signOutUser();
+    return;
+  }
+  if (authAction?.dataset.authAction === 'resend-confirmation') {
+    event.preventDefault();
+    const email = document.querySelector('#auth-form [name="email"]')?.value.trim().toLowerCase() || state.authEmail;
+    if (!email) {
+      renderAuth('login', 'Digite seu email para reenviar o link de confirmação.');
+      return;
+    }
+    state.authEmail = email;
+    authAction.disabled = true;
+    try {
+      const { error } = await state.authClient.auth.resend({
+        type: 'signup',
+        email,
+        options: { emailRedirectTo: window.location.origin },
+      });
+      if (error) throw error;
+      renderAuth('check-email', `Se a conta ${email} ainda precisar de confirmação, um novo link será enviado.`, {
+        allowResendConfirmation: true,
+      });
+    } catch (error) {
+      renderAuth('login', error.message);
+    } finally {
+      if (authAction.isConnected) authAction.disabled = false;
+    }
     return;
   }
   const navigation = event.target.closest('[data-nav]');

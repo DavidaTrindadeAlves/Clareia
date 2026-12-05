@@ -43,3 +43,5 @@ Não cadastre `service_role` no Clareia. Depois de salvar as variáveis, publiqu
 3. A opção **Esqueci minha senha** envia o link de redefinição.
 4. Simulados e redações criados após o login ficam associados à conta. O banco ENEM permanece comum aos estudantes.
 5. Para rodar localmente, use `npm install`, `npm run build` e `npm start`. O login é exigido na implantação Vercel; o modo local continua disponível sem conta.
+
+O link de confirmação retorna ao mesmo endereço em que o cadastro foi iniciado. Se ele expirar, abra a tela de login, informe o email e escolha **Reenviar confirmação de email** para receber outro. Um link iniciado em `localhost` só pode ser aberto no mesmo computador, com o Clareia local em execução na porta 3000; para cadastros na versão publicada, inicie o cadastro em `https://clareia-rho.vercel.app`.
