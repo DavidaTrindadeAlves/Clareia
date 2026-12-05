@@ -254,12 +254,18 @@ async function renderAdmin() {
       api('/api/admin/stats'),
       api('/api/admin/sync-enem'),
     ]);
+    let syncJob = syncStatus.job;
+    if (syncStatus.stepBased && !syncJob) {
+      const { job } = await api('/api/admin/sync-enem/auto', { method: 'POST', body: '{}' });
+      syncJob = job;
+    }
+    const showManualSync = !syncStatus.stepBased || syncJob?.status === 'failed';
     const areaNames = { linguagens: 'Linguagens', humanas: 'Ciências Humanas', natureza: 'Ciências da Natureza', matematica: 'Matemática' };
     app.innerHTML = `<div class="page-heading"><div class="eyebrow">Acervo e qualidade</div><h1>Banco de questões</h1><p>Gerencie um acervo de questões reais com proveniência e autorização documentadas.</p></div>
       <div class="admin-grid">
         <section class="panel admin-card sync-card">
-          <div class="sync-heading"><div><h2>Sincronizar com a API ENEM</h2><p>Importa as edições atualmente disponíveis com enunciados, alternativas, gabaritos e imagens. Na Vercel, o trabalho avança em etapas curtas para salvar o progresso no banco sem depender de uma execução longa.</p></div>
-            <button class="button" type="button" id="sync-enem-button" data-sync-available="${syncStatus.syncAvailable}" data-step-based="${syncStatus.stepBased}" ${syncStatus.syncAvailable ? '' : 'disabled'}>Sincronizar banco</button>
+          <div class="sync-heading"><div><h2>${syncStatus.stepBased ? 'Preparando banco de questões' : 'Sincronizar com a API ENEM'}</h2><p>${syncStatus.stepBased ? 'A sincronização começa automaticamente quando esta página é aberta e as questões ficam disponíveis para todos.' : 'Importa as edições atualmente disponíveis com enunciados, alternativas, gabaritos e imagens. O processo respeita o limite de chamadas da API.'}</p></div>
+            ${showManualSync ? `<button class="button" type="button" id="sync-enem-button" data-sync-available="${syncStatus.syncAvailable}" data-step-based="${syncStatus.stepBased}" ${syncStatus.syncAvailable ? '' : 'disabled'}>Sincronizar banco</button>` : ''}
           </div>
           <div class="helper">Fonte: <a href="https://docs.enem.dev/introduction" target="_blank" rel="noreferrer">enem.dev</a> · licença dos dados informada pela API: GPL-2.0. As questões são guardadas no banco configurado; a API limita chamadas a uma por segundo e a importação pode levar alguns minutos.</div>
           <div id="enem-sync-status" role="status"></div>
@@ -285,9 +291,11 @@ async function renderAdmin() {
       </div>`;
     document.querySelector('#import-file').addEventListener('change', loadImportFile);
     document.querySelector('#import-form').addEventListener('submit', importQuestions);
-    document.querySelector('#sync-enem-button').addEventListener('click', startEnemSync);
-    renderEnemSyncStatus(syncStatus.job);
-    if (syncStatus.job?.status === 'running') watchEnemSync(syncStatus.job.id, syncStatus.stepBased);
+    document.querySelector('#sync-enem-button')?.addEventListener('click', startEnemSync);
+    renderEnemSyncStatus(syncJob);
+    if (syncJob?.status === 'running') {
+      watchEnemSync(syncJob.id, syncStatus.stepBased, syncJob.autoSync);
+    }
   } catch (error) {
     app.innerHTML = `<div class="notice"><strong>Não foi possível consultar o banco.</strong><br>${escapeHtml(error.message)}</div>`;
   }
@@ -296,9 +304,9 @@ async function renderAdmin() {
 function renderEnemSyncStatus(job) {
   const container = document.querySelector('#enem-sync-status');
   const button = document.querySelector('#sync-enem-button');
-  if (!container || !button) return;
-  const syncAvailable = button.dataset.syncAvailable !== 'false';
-  button.disabled = !syncAvailable || Boolean(job && job.status === 'running');
+  if (!container) return;
+  const syncAvailable = button?.dataset.syncAvailable !== 'false';
+  if (button) button.disabled = !syncAvailable || Boolean(job && job.status === 'running');
   if (!syncAvailable) {
     container.innerHTML = '<div class="empty-state sync-empty">Na Vercel, importe um arquivo JSON autorizado para adicionar questões.</div>';
     return;
@@ -317,12 +325,13 @@ function renderEnemSyncStatus(job) {
     <div class="progress-track sync-progress-track"><div class="progress-fill" style="width:${progress}%"></div></div>${error}`;
 }
 
-function watchEnemSync(jobId, stepBased = false) {
+function watchEnemSync(jobId, stepBased = false, autoSync = false) {
   clearTimeout(state.syncPoll);
   const poll = async () => {
     try {
       if (stepBased) {
-        await adminApi('/api/admin/sync-enem/step', {
+        const request = autoSync ? api : adminApi;
+        await request('/api/admin/sync-enem/step', {
           method: 'POST',
           body: JSON.stringify({ id: jobId }),
         });
@@ -355,11 +364,11 @@ async function startEnemSync() {
   try {
     const { job } = await adminApi('/api/admin/sync-enem', { method: 'POST', body: '{}' });
     renderEnemSyncStatus(job);
-    watchEnemSync(job.id, button?.dataset.stepBased === 'true');
+    watchEnemSync(job.id, button?.dataset.stepBased === 'true', job.autoSync);
   } catch (error) {
     if (error.data?.job) {
       renderEnemSyncStatus(error.data.job);
-      watchEnemSync(error.data.job.id, button?.dataset.stepBased === 'true');
+      watchEnemSync(error.data.job.id, button?.dataset.stepBased === 'true', error.data.job.autoSync);
     } else {
       if (button) button.disabled = false;
       notify(error.message, 'error');

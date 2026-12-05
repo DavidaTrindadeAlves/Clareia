@@ -667,6 +667,70 @@ test('sincroniza a API ENEM em etapas autenticadas e persiste o cursor no banco'
   assert.match(storedQuestion.license_reference, /GPL-2.0/);
 });
 
+test('inicia automaticamente uma sincronização hospedada sem repetir jobs nem expor a chave administrativa', async (t) => {
+  const db = createDatabase(':memory:');
+  const fetchImpl = async (input) => {
+    const url = new URL(input);
+    if (url.pathname === '/v1/exams') {
+      return new Response(JSON.stringify([{ year: 2024, languages: [] }]), { status: 200 });
+    }
+    if (url.pathname === '/v1/exams/2024/questions') {
+      return new Response(JSON.stringify({
+        metadata: { limit: 50, offset: 0, total: 0, hasMore: false },
+        questions: [],
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ error: { message: 'Not found' } }), { status: 404 });
+  };
+  const server = createServer({
+    db,
+    fetchImpl,
+    adminToken: 'test-admin-key',
+    requireAdminToken: true,
+    serverless: true,
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const startAutoSync = () => fetch(`${baseUrl}/api/admin/sync-enem/auto`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+
+  const firstStart = await startAutoSync();
+  const { job: firstJob } = await firstStart.json();
+  assert.equal(firstStart.status, 202);
+  assert.equal(firstJob.status, 'running');
+  assert.equal(firstJob.autoSync, true);
+
+  const repeatedStart = await startAutoSync();
+  const { job: repeatedJob } = await repeatedStart.json();
+  assert.equal(repeatedJob.id, firstJob.id);
+
+  const manualStart = await fetch(`${baseUrl}/api/admin/sync-enem`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(manualStart.status, 401);
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const step = await fetch(`${baseUrl}/api/admin/sync-enem/step`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: firstJob.id }),
+    });
+    assert.equal(step.status, 200);
+  }
+  const status = await fetch(`${baseUrl}/api/admin/sync-enem?id=${firstJob.id}`);
+  const { job: completedJob } = await status.json();
+  assert.equal(completedJob.status, 'completed');
+});
+
 test('adapts Turso query results and named parameters', async () => {
   const calls = [];
   const client = {

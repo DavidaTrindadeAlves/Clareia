@@ -115,6 +115,7 @@ const DATABASE_SCHEMA = `
       imported_count INTEGER NOT NULL DEFAULT 0,
       duplicate_count INTEGER NOT NULL DEFAULT 0,
       rejected_count INTEGER NOT NULL DEFAULT 0,
+      auto_sync INTEGER NOT NULL DEFAULT 0,
       sync_state TEXT NOT NULL DEFAULT '',
       error TEXT
     );
@@ -126,6 +127,7 @@ function migrateDatabase(db) {
     ['questions', 'language', "TEXT NOT NULL DEFAULT ''"],
     ['exams', 'language', "TEXT NOT NULL DEFAULT 'espanhol'"],
     ['import_runs', 'rejected_count', 'INTEGER NOT NULL DEFAULT 0'],
+    ['import_runs', 'auto_sync', 'INTEGER NOT NULL DEFAULT 0'],
     ['import_runs', 'sync_state', "TEXT NOT NULL DEFAULT ''"],
     ['essays', 'review_json', 'TEXT'],
     ['essays', 'reviewed_at', 'TEXT'],
@@ -224,6 +226,7 @@ async function createTursoDatabase() {
     ['questions', 'language', "TEXT NOT NULL DEFAULT ''"],
     ['exams', 'language', "TEXT NOT NULL DEFAULT 'espanhol'"],
     ['import_runs', 'rejected_count', 'INTEGER NOT NULL DEFAULT 0'],
+    ['import_runs', 'auto_sync', 'INTEGER NOT NULL DEFAULT 0'],
     ['essays', 'review_json', 'TEXT'],
     ['essays', 'reviewed_at', 'TEXT'],
   ];
@@ -732,6 +735,7 @@ async function getImportRun(db, id) {
     id: row.id,
     source: row.source,
     status: row.status,
+    autoSync: Boolean(row.auto_sync),
     startedAt: row.started_at,
     completedAt: row.completed_at,
     currentYear: row.current_year,
@@ -1169,7 +1173,7 @@ function createServer(options = {}) {
     const pathname = url.pathname;
     try {
       if (options.requireAdminToken && request.method === 'POST'
-        && ['/api/admin/import', '/api/admin/sync-enem', '/api/admin/sync-enem/step'].includes(pathname)) {
+        && ['/api/admin/import', '/api/admin/sync-enem'].includes(pathname)) {
         verifyAdminToken(request, adminToken);
       }
 
@@ -1236,8 +1240,32 @@ function createServer(options = {}) {
         if (typeof body.id !== 'string' || !body.id) {
           throw Object.assign(new Error('Informe o identificador da sincronização.'), { status: 400 });
         }
+        const run = await db.prepare('SELECT auto_sync FROM import_runs WHERE id = ?').get(body.id);
+        if (!run?.auto_sync) verifyAdminToken(request, adminToken);
         const job = await advanceEnemSyncStep(db, body.id, { fetchImpl, serverless: true });
         sendJson(response, 200, { job });
+        return;
+      }
+
+      if (request.method === 'POST' && pathname === '/api/admin/sync-enem/auto') {
+        if (!options.serverless) {
+          throw Object.assign(new Error('A inicialização automática só é usada na hospedagem.'), { status: 404 });
+        }
+        await readBody(request);
+        const job = await runTransaction(db, async (transactionDb) => {
+          const previousRun = await transactionDb.prepare(`
+            SELECT id FROM import_runs WHERE source = ? ORDER BY started_at DESC LIMIT 1
+          `).get(ENEM_SOURCE);
+          if (previousRun) return getImportRun(transactionDb, previousRun.id);
+
+          const id = randomUUID();
+          await transactionDb.prepare(`
+            INSERT INTO import_runs (id, source, status, started_at, total_years, auto_sync)
+            VALUES (?, ?, 'running', ?, 0, 1)
+          `).run(id, ENEM_SOURCE, new Date().toISOString());
+          return getImportRun(transactionDb, id);
+        });
+        sendJson(response, 202, { job });
         return;
       }
 

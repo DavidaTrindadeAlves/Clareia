@@ -110,23 +110,23 @@ Além da API, a importação manual recebe JSON estruturado e não extrai PDFs. 
 
 O modo padrão continua sendo local. Quando hospedado na Vercel, o backend usa um banco Turso configurado por `TURSO_DATABASE_URL` e `TURSO_AUTH_TOKEN`. Configure também `ADMIN_TOKEN` como variável secreta na Vercel para proteger a importação de questões. Não coloque esses valores no repositório.
 
-O banco Turso começa vazio: `data/enem.sqlite` é local e não é enviado ao GitHub nem copiado automaticamente. Os dados criados na versão hospedada ficam compartilhados entre todos os visitantes, inclusive respostas e redações. A sincronização com enem.dev está disponível também na Vercel: cada chamada processa uma página e salva o cursor no Turso, permitindo que a interface continue o trabalho em etapas sem uma função longa em segundo plano. A API limita chamadas sem cache a uma por segundo, então a importação pode levar alguns minutos.
+O banco Turso começa vazio: `data/enem.sqlite` é local e não é enviado ao GitHub nem copiado automaticamente. Os dados criados na versão hospedada ficam compartilhados entre todos os visitantes, inclusive respostas e redações. Na Vercel, a primeira abertura da seção **Banco de questões** inicia automaticamente uma sincronização global com enem.dev, sem solicitar a chave administrativa; aberturas seguintes retomam o mesmo trabalho ou mostram seu resultado. Cada chamada processa uma página e salva o cursor no Turso, sem uma função longa em segundo plano. A API limita chamadas sem cache a uma por segundo, então a importação pode levar alguns minutos.
 
 Para publicar na Vercel:
 
 1. Crie um banco no Turso e obtenha a URL e o token de autenticação.
 2. Em **Vercel → Project → Settings → Environment Variables**, configure `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` e `ADMIN_TOKEN` para o ambiente **Production**.
 3. Gere uma chave administrativa forte no PowerShell com `node -p "require('node:crypto').randomBytes(32).toString('hex')"` e cadastre o resultado como `ADMIN_TOKEN`. Não compartilhe essa chave.
-4. Faça um novo deploy. A tela de administração pedirá a chave ao iniciar a sincronização ou importar um arquivo JSON.
-5. Abra **Banco de questões** e clique em **Sincronizar banco**. O progresso e as páginas gravadas ficam no Turso; se a página for recarregada, a sincronização em andamento pode continuar do cursor salvo.
+4. Faça um novo deploy. A primeira abertura de **Banco de questões** inicia a sincronização automática e mostra o progresso. A chave administrativa continua necessária para importar JSON ou iniciar uma nova sincronização manual.
 
 ## API local
 
 - `GET /api/dashboard` — resumo e histórico.
 - `GET /api/admin/stats` — distribuição do banco.
 - `GET /api/admin/sync-enem` — andamento da última sincronização.
+- `POST /api/admin/sync-enem/auto` — iniciar ou retomar a sincronização automática e global na Vercel, sem chave administrativa.
 - `POST /api/admin/sync-enem` — iniciar sincronização da API enem.dev.
-- `POST /api/admin/sync-enem/step` — avançar uma página da sincronização no modo Vercel; exige `x-admin-token`.
+- `POST /api/admin/sync-enem/step` — avançar uma página da sincronização automática na Vercel; jobs manuais exigem `x-admin-token`.
 - `POST /api/admin/import` — validar e importar JSON; na Vercel, exige o cabeçalho `x-admin-token`.
 - `POST /api/exams` com `{"day":1,"language":"espanhol"}` ou `{"day":2}` — montar uma prova completa.
 - `GET /api/exams/:id` — retomar prova; antes do término não retorna gabarito.
