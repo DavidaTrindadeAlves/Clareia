@@ -802,7 +802,9 @@ function renderExam() {
   const questionNavigation = questionGroups.map((group) => {
     const subjects = new Map();
     group.questions.forEach(({ item, index }) => {
-      const subject = item.subject?.trim() || '';
+      const subjectName = item.subject?.trim() || '';
+      const language = (item.language || subjectName).toLocaleLowerCase();
+      const subject = ['ingles', 'inglês', 'espanhol'].includes(language) ? '' : subjectName;
       if (!subjects.has(subject)) {
         subjects.set(subject, {
           label: subject || `${group.label} · subárea não informada`,
@@ -989,12 +991,13 @@ async function renderEssays() {
       ? null
       : essays.find((essay) => essay.id === state.essayId) || essays[0] || null;
     state.essayId = currentEssay ? currentEssay.id : null;
+    const usesGemini = aiStatus.provider === 'gemini';
     const aiStatusMarkup = aiStatus.available
-      ? `<div class="notice ai-notice ai-ready"><strong>IA local disponível:</strong> ${escapeHtml(aiStatus.model)} está pronta. Seus textos permanecem neste dispositivo.</div>`
-      : `<div class="notice ai-notice"><strong>IA local indisponível:</strong> ${escapeHtml(aiStatus.message)}<br><a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">Baixar Ollama</a> e depois executar <code>ollama pull ${escapeHtml(aiStatus.model)}</code>.</div>`;
-    app.innerHTML = `<div class="page-heading"><div class="eyebrow">Escrita e reflexão</div><h1>Hora da redação</h1><p>Escreva com calma. Seu rascunho é salvo automaticamente neste dispositivo.</p></div>
+      ? `<div class="notice ai-notice ai-ready"><strong>${usesGemini ? 'Gemini disponível:' : 'IA local disponível:'}</strong> ${escapeHtml(aiStatus.model)} está pronto. ${usesGemini ? 'Os textos enviados para avaliação são processados pelo Google Gemini.' : 'O Ollama processa os textos neste computador.'}</div>`
+      : `<div class="notice ai-notice"><strong>${usesGemini ? 'Gemini indisponível:' : 'IA local indisponível:'}</strong> ${escapeHtml(aiStatus.message)}${usesGemini ? '' : `<br><a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">Baixar Ollama</a> e depois executar <code>ollama pull ${escapeHtml(aiStatus.model)}</code>.`}</div>`;
+    app.innerHTML = `<div class="page-heading"><div class="eyebrow">Escrita e reflexão</div><h1>Hora da redação</h1><p>Escreva com calma. Seu rascunho é salvo automaticamente.</p></div>
       ${aiStatusMarkup}
-      <div class="notice"><strong>Sobre a IA:</strong> temas e textos de apoio são sugestões originais geradas localmente; a avaliação é uma estimativa formativa, nunca uma nota oficial do ENEM.</div>
+      <div class="notice"><strong>Sobre a IA:</strong> no site publicado, a redação e os textos de apoio são enviados ao Google Gemini para processamento; evite incluir dados pessoais. A avaliação é uma estimativa formativa, nunca uma nota oficial do ENEM.</div>
       <section class="panel">
         <div class="essay-toolbar">
           <div class="field" style="flex:1;margin:0"><label for="essay-title">Título do rascunho</label><input id="essay-title" maxlength="120" value="${escapeHtml(currentEssay ? currentEssay.title : '')}" placeholder="Ex.: Minha redação de hoje"></div>

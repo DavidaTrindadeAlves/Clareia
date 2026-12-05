@@ -33,19 +33,27 @@ npm test
 - Cronômetro persistente: 5h30 para o Dia 1 e 5h para o Dia 2; o tempo expirado encerra a prova.
 - Gabarito preservado durante a prova até o estudante pedir **Conferir resposta** para uma questão respondida; cada conferência mostra se acertou, a alternativa correta e, quando disponível, a explicação.
 - Estatísticas por área e percentual de acertos — sem apresentar esse resultado como nota TRI.
-- Editor de redação com salvamento automático, contador de palavras e limite de 30 linhas; com Ollama local, também gera propostas originais e devolutivas estimadas nas cinco competências.
+- Editor de redação com salvamento automático, contador de palavras e limite de 30 linhas; gera propostas originais e devolutivas estimadas nas cinco competências com Ollama local ou Gemini na versão publicada.
 - Sincronização em segundo plano com a API enem.dev, com paginação, controle de ritmo, deduplicação, imagens e variantes de Inglês/Espanhol.
 - Tela de administração para acompanhar importações, distribuição do acervo e ignorar duplicatas.
 
-## IA local para redação (opcional)
+## IA para redação (opcional)
 
-A geração de temas e a avaliação das redações usam o Ollama instalado no próprio computador. A aplicação consulta somente `127.0.0.1:11434`; não envia os textos a serviços externos. Para ativar:
+### Execução local com Ollama
+
+Na execução local, o Ollama processa os textos neste computador. Para ativar:
 
 1. Instale e inicie o [Ollama](https://ollama.com/download).
-2. Baixe o modelo padrão em um terminal: `ollama pull qwen2.5:7b` (o download ocupa aproximadamente 4,7 GB).
-3. Atualize ou reabra a seção **Redação**; o estado do modelo aparece na própria tela.
+2. Baixe o modelo padrão com `ollama pull qwen2.5:7b`.
+3. Atualize ou reabra a seção **Redação**.
 
-O modelo pode ser alterado pela variável `ENEM_OLLAMA_MODEL`, desde que o nome corresponda a um modelo já disponível no Ollama local. Enquanto o serviço ou o modelo estiver indisponível, os rascunhos continuam funcionando e os botões de IA ficam desativados.
+O modelo local pode ser alterado pela variável `ENEM_OLLAMA_MODEL`.
+
+### Versão publicada com Gemini
+
+Na Vercel, a IA da redação usa o Gemini. Crie uma chave no [Google AI Studio](https://aistudio.google.com/apikey) e adicione `GEMINI_API_KEY` às variáveis de ambiente do projeto na Vercel. Opcionalmente, configure `GEMINI_MODEL` (o padrão é `gemini-3.5-flash-lite`) e faça um novo deploy. A chave fica somente no servidor; não a coloque no repositório nem no código do navegador. Quotas e condições do plano gratuito podem mudar; confira os termos do Google antes de usar textos reais.
+
+Na versão publicada, o tema, os textos de apoio e a redação são enviados ao Google Gemini para processamento. Evite incluir dados pessoais.
 
 A geração produz um tema original e dois textos sintéticos de apoio; eles não são temas oficiais, citações nem fontes reais. A avaliação estima as cinco competências em faixas de 0 a 200, totalizando até 1.000 pontos, mas não substitui uma correção humana e não representa nota oficial do ENEM. O resultado é guardado junto à redação; alterar o tema, as anotações ou o texto invalida a avaliação anterior.
 

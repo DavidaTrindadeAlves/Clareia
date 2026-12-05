@@ -273,6 +273,7 @@ test('gera temas e salva avaliação local por competência, invalidando-a quand
     model: 'qwen2.5:7b',
     reason: 'ready',
     message: 'IA local pronta.',
+    provider: 'ollama',
   });
 
   const themeResponse = await fetch(`${baseUrl}/api/essays/generate-theme`, {
@@ -338,6 +339,131 @@ test('gera temas e salva avaliação local por competência, invalidando-a quand
   assert.equal(contentUpdate.status, 200);
   essaysResponse = await fetch(`${baseUrl}/api/essays`);
   assert.equal((await essaysResponse.json())[0].review, null);
+});
+
+test('usa o Gemini no backend e nunca expõe a chave de API', async (t) => {
+  const db = createDatabase(':memory:');
+  const requests = [];
+  const generatedTheme = {
+    theme: 'Desafios da inclusão digital no Brasil',
+    task: 'Redija um texto dissertativo-argumentativo sobre o tema.',
+    motivatingTexts: [
+      { title: 'Acesso', content: 'Texto original sobre acesso à internet.' },
+      { title: 'Cidadania', content: 'Texto original sobre inclusão.' },
+    ],
+  };
+  const generatedReview = {
+    competencies: [1, 2, 3, 4, 5].map((number) => ({
+      number,
+      score: 160,
+      feedback: `Comentário fundamentado da competência ${number}.`,
+    })),
+    generalFeedback: 'A redação apresenta argumentos claros e pode avançar.',
+    strengths: ['A tese aparece com clareza no texto.'],
+    nextSteps: ['Detalhe melhor a proposta de intervenção.'],
+  };
+  const aiFetchImpl = async (input, options) => {
+    const url = new URL(input);
+    const requestBody = JSON.parse(options.body);
+    requests.push({ url, options, requestBody });
+    const isThemeRequest = requestBody.contents[0].parts[0].text.startsWith('Crie uma proposta');
+    const result = isThemeRequest ? generatedTheme : generatedReview;
+    return new Response(JSON.stringify({
+      candidates: [{ content: { parts: [{ text: JSON.stringify(result) }] } }],
+    }), { status: 200 });
+  };
+  const server = createServer({
+    db,
+    aiProvider: 'gemini',
+    geminiApiKey: 'server-only-test-key',
+    geminiModel: 'gemini-test',
+    aiFetchImpl,
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const statusResponse = await fetch(`${baseUrl}/api/ai/status`);
+  assert.deepEqual(await statusResponse.json(), {
+    available: true,
+    provider: 'gemini',
+    model: 'gemini-test',
+    reason: 'ready',
+    message: 'Gemini disponível. O texto será enviado ao Google para processamento.',
+  });
+
+  const themeResponse = await fetch(`${baseUrl}/api/essays/generate-theme`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(themeResponse.status, 200);
+  assert.equal((await themeResponse.json()).model, 'gemini-test');
+
+  const id = '00000000-0000-4000-8000-000000000002';
+  const saveResponse = await fetch(`${baseUrl}/api/essays`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      id,
+      title: 'Redação de teste',
+      prompt: 'Desafios da inclusão digital no Brasil',
+      motivation: 'Anotações do estudante',
+      content: 'A inclusão digital é um desafio importante. O poder público deve ampliar o acesso à internet.',
+    }),
+  });
+  assert.equal(saveResponse.status, 200);
+
+  const reviewResponse = await fetch(`${baseUrl}/api/essays/${id}/review`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(reviewResponse.status, 200);
+  assert.equal((await reviewResponse.json()).model, 'gemini-test');
+  assert.equal(requests.length, 2);
+  for (const request of requests) {
+    assert.equal(request.url.pathname, '/v1beta/models/gemini-test:generateContent');
+    assert.equal(request.options.headers['x-goog-api-key'], 'server-only-test-key');
+    assert.equal(request.requestBody.generationConfig.responseMimeType, 'application/json');
+    assert.equal(request.url.search, '');
+  }
+});
+
+test('informa que a chave Gemini está ausente e não chama o provedor', async (t) => {
+  const db = createDatabase(':memory:');
+  let requests = 0;
+  const server = createServer({
+    db,
+    aiProvider: 'gemini',
+    geminiApiKey: '',
+    aiFetchImpl: async () => {
+      requests += 1;
+      return new Response('{}', { status: 200 });
+    },
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const status = await (await fetch(`${baseUrl}/api/ai/status`)).json();
+  assert.equal(status.available, false);
+  assert.equal(status.reason, 'api_key_missing');
+
+  const response = await fetch(`${baseUrl}/api/essays/generate-theme`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(response.status, 503);
+  assert.match((await response.json()).error, /GEMINI_API_KEY/);
+  assert.equal(requests, 0);
 });
 
 test('informa quando o modelo local está ausente e não tenta gerar conteúdo', async (t) => {
