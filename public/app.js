@@ -258,10 +258,10 @@ async function renderAdmin() {
     app.innerHTML = `<div class="page-heading"><div class="eyebrow">Acervo e qualidade</div><h1>Banco de questões</h1><p>Gerencie um acervo de questões reais com proveniência e autorização documentadas.</p></div>
       <div class="admin-grid">
         <section class="panel admin-card sync-card">
-          <div class="sync-heading"><div><h2>Sincronizar com a API ENEM</h2><p>${syncStatus.syncAvailable ? 'Importa as edições atualmente disponíveis (2009–2023) com enunciados, alternativas, gabaritos e imagens. O processo roda em segundo plano e respeita a limitação de requisições da API.' : 'A sincronização em segundo plano não está disponível na Vercel. Use a importação de arquivo JSON abaixo.'}</p></div>
-            <button class="button" type="button" id="sync-enem-button" data-sync-available="${syncStatus.syncAvailable}" ${syncStatus.syncAvailable ? '' : 'disabled'}>Sincronizar banco</button>
+          <div class="sync-heading"><div><h2>Sincronizar com a API ENEM</h2><p>Importa as edições atualmente disponíveis com enunciados, alternativas, gabaritos e imagens. Na Vercel, o trabalho avança em etapas curtas para salvar o progresso no banco sem depender de uma execução longa.</p></div>
+            <button class="button" type="button" id="sync-enem-button" data-sync-available="${syncStatus.syncAvailable}" data-step-based="${syncStatus.stepBased}" ${syncStatus.syncAvailable ? '' : 'disabled'}>Sincronizar banco</button>
           </div>
-          <div class="helper">Fonte: <a href="https://docs.enem.dev/introduction" target="_blank" rel="noreferrer">enem.dev</a> · licença dos dados informada pela API: GPL-2.0. As questões são guardadas localmente com referência de fonte/licença. A sincronização pode levar alguns minutos.</div>
+          <div class="helper">Fonte: <a href="https://docs.enem.dev/introduction" target="_blank" rel="noreferrer">enem.dev</a> · licença dos dados informada pela API: GPL-2.0. As questões são guardadas no banco configurado; a API limita chamadas a uma por segundo e a importação pode levar alguns minutos.</div>
           <div id="enem-sync-status" role="status"></div>
         </section>
         <section class="panel admin-card">
@@ -287,7 +287,7 @@ async function renderAdmin() {
     document.querySelector('#import-form').addEventListener('submit', importQuestions);
     document.querySelector('#sync-enem-button').addEventListener('click', startEnemSync);
     renderEnemSyncStatus(syncStatus.job);
-    if (syncStatus.job?.status === 'running') watchEnemSync();
+    if (syncStatus.job?.status === 'running') watchEnemSync(syncStatus.job.id, syncStatus.stepBased);
   } catch (error) {
     app.innerHTML = `<div class="notice"><strong>Não foi possível consultar o banco.</strong><br>${escapeHtml(error.message)}</div>`;
   }
@@ -317,26 +317,36 @@ function renderEnemSyncStatus(job) {
     <div class="progress-track sync-progress-track"><div class="progress-fill" style="width:${progress}%"></div></div>${error}`;
 }
 
-function watchEnemSync() {
-  clearInterval(state.syncPoll);
-  state.syncPoll = setInterval(async () => {
+function watchEnemSync(jobId, stepBased = false) {
+  clearTimeout(state.syncPoll);
+  const poll = async () => {
     try {
-      const { job } = await api('/api/admin/sync-enem');
+      if (stepBased) {
+        await adminApi('/api/admin/sync-enem/step', {
+          method: 'POST',
+          body: JSON.stringify({ id: jobId }),
+        });
+      }
+      const statusUrl = jobId
+        ? `/api/admin/sync-enem?id=${encodeURIComponent(jobId)}`
+        : '/api/admin/sync-enem';
+      const { job } = await api(statusUrl);
       renderEnemSyncStatus(job);
       if (!job || job.status !== 'running') {
-        clearInterval(state.syncPoll);
         state.syncPoll = null;
         if (job?.status === 'completed') {
           notify(`Sincronização concluída: ${job.imported} questões adicionadas${job.rejected ? `; ${job.rejected} recusadas` : ''}.`, job.rejected ? 'error' : 'success');
           await renderAdmin();
         }
+      } else {
+        state.syncPoll = setTimeout(poll, 1500);
       }
     } catch (error) {
-      clearInterval(state.syncPoll);
       state.syncPoll = null;
       notify(error.message, 'error');
     }
-  }, 1500);
+  };
+  state.syncPoll = setTimeout(poll, 0);
 }
 
 async function startEnemSync() {
@@ -345,11 +355,11 @@ async function startEnemSync() {
   try {
     const { job } = await adminApi('/api/admin/sync-enem', { method: 'POST', body: '{}' });
     renderEnemSyncStatus(job);
-    watchEnemSync();
+    watchEnemSync(job.id, button?.dataset.stepBased === 'true');
   } catch (error) {
     if (error.data?.job) {
       renderEnemSyncStatus(error.data.job);
-      watchEnemSync();
+      watchEnemSync(error.data.job.id, button?.dataset.stepBased === 'true');
     } else {
       if (button) button.disabled = false;
       notify(error.message, 'error');

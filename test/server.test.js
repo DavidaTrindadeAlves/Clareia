@@ -535,7 +535,7 @@ test('sincroniza edições paginadas da API com variantes de idioma e imagens', 
   assert.equal((await statsResponse.json()).questionCount, 95);
 });
 
-test('protects cloud administration and reports unavailable Vercel-only features', async (t) => {
+test('protects cloud administration and enables resumable ENEM synchronization on Vercel', async (t) => {
   const db = createDatabase(':memory:');
   const server = createServer({
     db,
@@ -571,10 +571,100 @@ test('protects cloud administration and reports unavailable Vercel-only features
   assert.deepEqual(await imported.json(), { imported: 1, skippedAsDuplicates: 0 });
 
   const syncStatus = await fetch(`${baseUrl}/api/admin/sync-enem`);
-  assert.deepEqual(await syncStatus.json(), { job: null, syncAvailable: false });
+  assert.deepEqual(await syncStatus.json(), { job: null, syncAvailable: true, stepBased: true });
+
+  const unauthorizedStep = await fetch(`${baseUrl}/api/admin/sync-enem/step`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 'unknown' }),
+  });
+  assert.equal(unauthorizedStep.status, 401);
 
   const aiStatus = await fetch(`${baseUrl}/api/ai/status`);
   assert.equal((await aiStatus.json()).available, false);
+});
+
+test('sincroniza a API ENEM em etapas autenticadas e persiste o cursor no banco', async (t) => {
+  const db = createDatabase(':memory:');
+  const apiRequests = [];
+  const fetchImpl = async (input) => {
+    const url = new URL(input);
+    apiRequests.push(url.pathname);
+    if (url.pathname === '/v1/exams') {
+      return new Response(JSON.stringify([{ year: 2024, languages: [{ value: 'espanhol' }] }]), { status: 200 });
+    }
+    if (url.pathname === '/v1/exams/2024/questions') {
+      return new Response(JSON.stringify({
+        metadata: { limit: 50, offset: 0, total: 1, hasMore: false },
+        questions: [{
+          title: 'ENEM 2024',
+          index: 1,
+          discipline: 'matematica',
+          language: null,
+          year: 2024,
+          context: '',
+          files: [],
+          alternativesIntroduction: 'Quanto é 2 + 2?',
+          correctAlternative: 'C',
+          alternatives: ['A', 'B', 'C', 'D', 'E'].map((letter) => ({
+            letter,
+            text: `Alternativa ${letter}`,
+            file: null,
+          })),
+        }],
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ error: { message: 'Not found' } }), { status: 404 });
+  };
+  const server = createServer({
+    db,
+    fetchImpl,
+    adminToken: 'test-admin-key',
+    requireAdminToken: true,
+    serverless: true,
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const headers = { 'content-type': 'application/json', 'x-admin-token': 'test-admin-key' };
+
+  const started = await fetch(`${baseUrl}/api/admin/sync-enem`, {
+    method: 'POST',
+    headers,
+    body: '{}',
+  });
+  assert.equal(started.status, 202);
+  const { job: startedJob } = await started.json();
+  assert.equal(startedJob.status, 'running');
+  assert.deepEqual(apiRequests, []);
+
+  const firstStep = await fetch(`${baseUrl}/api/admin/sync-enem/step`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ id: startedJob.id }),
+  });
+  assert.equal(firstStep.status, 200);
+  assert.equal((await firstStep.json()).job.totalYears, 1);
+  assert.deepEqual(apiRequests, ['/v1/exams']);
+
+  const secondStep = await fetch(`${baseUrl}/api/admin/sync-enem/step`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ id: startedJob.id }),
+  });
+  const { job: completedJob } = await secondStep.json();
+  assert.equal(completedJob.status, 'completed', completedJob.error);
+  assert.equal(completedJob.processedYears, 1);
+  assert.equal(completedJob.pagesCompleted, 1);
+  assert.equal(completedJob.imported, 1);
+  assert.deepEqual(apiRequests, ['/v1/exams', '/v1/exams/2024/questions']);
+
+  const storedQuestion = await db.prepare('SELECT source, license_reference FROM questions').get();
+  assert.equal(storedQuestion.source, 'API ENEM (enem.dev)');
+  assert.match(storedQuestion.license_reference, /GPL-2.0/);
 });
 
 test('adapts Turso query results and named parameters', async () => {

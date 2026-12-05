@@ -115,6 +115,7 @@ const DATABASE_SCHEMA = `
       imported_count INTEGER NOT NULL DEFAULT 0,
       duplicate_count INTEGER NOT NULL DEFAULT 0,
       rejected_count INTEGER NOT NULL DEFAULT 0,
+      sync_state TEXT NOT NULL DEFAULT '',
       error TEXT
     );
 `;
@@ -125,6 +126,7 @@ function migrateDatabase(db) {
     ['questions', 'language', "TEXT NOT NULL DEFAULT ''"],
     ['exams', 'language', "TEXT NOT NULL DEFAULT 'espanhol'"],
     ['import_runs', 'rejected_count', 'INTEGER NOT NULL DEFAULT 0'],
+    ['import_runs', 'sync_state', "TEXT NOT NULL DEFAULT ''"],
     ['essays', 'review_json', 'TEXT'],
     ['essays', 'reviewed_at', 'TEXT'],
   ]) {
@@ -234,11 +236,6 @@ async function createTursoDatabase() {
       await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
     }
   }
-  await db.prepare(`
-    UPDATE import_runs
-    SET status = 'failed', completed_at = ?, error = 'A função foi reiniciada durante a sincronização.'
-    WHERE status = 'running'
-  `).run(new Date().toISOString());
   return db;
 }
 
@@ -934,6 +931,229 @@ async function syncEnemDev(db, runId, options = {}) {
   };
 }
 
+async function advanceEnemSyncStep(db, runId, options = {}) {
+  const fetchImpl = options.fetchImpl || fetch;
+  const run = await db.prepare('SELECT * FROM import_runs WHERE id = ?').get(runId);
+  if (!run || run.status !== 'running') return getImportRun(db, runId);
+
+  const state = run.sync_state ? JSON.parse(run.sync_state) : { phase: 'list' };
+  if (state.retryAt && Date.now() < state.retryAt) return getImportRun(db, runId);
+
+  const getJson = async (endpoint) => {
+    let response;
+    try {
+      response = await fetchImpl(`${ENEM_API_BASE}${endpoint}`, {
+        headers: { accept: 'application/json' },
+        signal: AbortSignal.timeout(options.serverless ? 8_000 : 20_000),
+      });
+    } catch (error) {
+      throw new Error(`Não foi possível conectar à API ENEM: ${error.message}`);
+    }
+    if (response.status === 429) return { rateLimited: true };
+    const body = await response.text();
+    let data;
+    try {
+      data = body ? JSON.parse(body) : {};
+    } catch {
+      throw new Error(`A API ENEM retornou uma resposta inválida (HTTP ${response.status}).`);
+    }
+    if (!response.ok) {
+      throw new Error(data.error?.message || `A API ENEM respondeu com HTTP ${response.status}.`);
+    }
+    return data;
+  };
+
+  const updateState = async (nextState, changes = {}) => runTransaction(db, async (transactionDb) => {
+    const latest = await transactionDb.prepare('SELECT * FROM import_runs WHERE id = ?').get(runId);
+    if (!latest || latest.status !== 'running' || latest.sync_state !== run.sync_state) return false;
+    await transactionDb.prepare(`
+      UPDATE import_runs
+      SET sync_state = ?, current_year = ?, total_years = ?, processed_years = ?,
+        pages_completed = ?, imported_count = ?, duplicate_count = ?, rejected_count = ?,
+        error = ?, status = ?, completed_at = ?
+      WHERE id = ?
+    `).run(
+      JSON.stringify(nextState),
+      changes.currentYear === undefined ? latest.current_year : changes.currentYear,
+      changes.totalYears === undefined ? latest.total_years : changes.totalYears,
+      changes.processedYears === undefined ? latest.processed_years : changes.processedYears,
+      changes.pagesCompleted === undefined ? latest.pages_completed : changes.pagesCompleted,
+      changes.imported === undefined ? latest.imported_count : changes.imported,
+      changes.skipped === undefined ? latest.duplicate_count : changes.skipped,
+      changes.rejected === undefined ? latest.rejected_count : changes.rejected,
+      changes.error === undefined ? latest.error : changes.error,
+      changes.status || latest.status,
+      changes.completedAt === undefined ? latest.completed_at : changes.completedAt,
+      runId,
+    );
+    return true;
+  });
+
+  const failRun = async (error) => {
+    const latest = await db.prepare('SELECT * FROM import_runs WHERE id = ?').get(runId);
+    if (!latest || latest.status !== 'running') return getImportRun(db, runId);
+    await db.prepare(`
+      UPDATE import_runs SET status = 'failed', completed_at = ?, error = ?
+      WHERE id = ? AND status = 'running'
+    `).run(new Date().toISOString(), error.message, runId);
+    return getImportRun(db, runId);
+  };
+
+  try {
+    if (state.phase === 'list') {
+      const exams = await getJson('/exams');
+      if (exams.rateLimited) {
+        await updateState({ ...state, retryAt: Date.now() + 1_500 });
+        return getImportRun(db, runId);
+      }
+      if (!Array.isArray(exams)) throw new Error('A API ENEM não retornou a lista de edições esperada.');
+      const years = exams
+        .filter((exam) => Number.isInteger(exam.year))
+        .sort((a, b) => a.year - b.year)
+        .map((exam) => ({
+          year: exam.year,
+          english: Array.isArray(exam.languages)
+            && exam.languages.some((language) => language.value === 'ingles'),
+        }));
+      if (!years.length) throw new Error('A API ENEM não disponibilizou edições para importar.');
+      await updateState({
+        phase: 'questions',
+        years,
+        yearIndex: 0,
+        languageIndex: 0,
+        offset: 0,
+        pageCount: 0,
+        rejectedKeys: [],
+        warnings: [],
+      }, { totalYears: years.length, currentYear: years[0].year, error: null });
+      return getImportRun(db, runId);
+    }
+
+    if (state.phase !== 'questions' || !Array.isArray(state.years)) {
+      throw new Error('O estado salvo da sincronização está inválido.');
+    }
+    const exam = state.years[state.yearIndex];
+    if (!exam) {
+      const warning = run.rejected_count
+        ? `${run.rejected_count} questão(ões) recusadas por dados incompletos. ${(state.warnings || []).join(' ')}`
+        : null;
+      await updateState({ ...state, phase: 'completed' }, {
+        currentYear: null,
+        status: 'completed',
+        completedAt: new Date().toISOString(),
+        error: warning,
+      });
+      return getImportRun(db, runId);
+    }
+    if (state.pageCount >= 20) {
+      throw new Error(`A paginação da edição ${exam.year} ultrapassou o limite esperado.`);
+    }
+
+    const language = state.languageIndex === 1 ? 'ingles' : '';
+    const query = new URLSearchParams({
+      limit: String(ENEM_API_PAGE_SIZE),
+      offset: String(state.offset),
+    });
+    if (language) query.set('language', language);
+    const page = await getJson(`/exams/${exam.year}/questions?${query}`);
+    if (page.rateLimited) {
+      await updateState({ ...state, retryAt: Date.now() + 1_500 });
+      return getImportRun(db, runId);
+    }
+    if (!Array.isArray(page.questions) || !page.metadata || !Number.isInteger(page.metadata.limit)) {
+      throw new Error(`A paginação da edição ${exam.year} não corresponde ao formato documentado da API.`);
+    }
+    if (page.questions.length === 0 && page.metadata.hasMore) {
+      throw new Error(`A API retornou uma página vazia para a edição ${exam.year} e informou que há mais questões.`);
+    }
+
+    const rejectedKeys = new Set(state.rejectedKeys || []);
+    const warnings = [...(state.warnings || [])];
+    const questions = [];
+    for (const rawQuestion of page.questions) {
+      try {
+        questions.push(mapEnemQuestion(rawQuestion));
+      } catch (error) {
+        const rejectKey = Number.isInteger(rawQuestion?.index)
+          ? `${exam.year}:${rawQuestion.index}:${rawQuestion.language || ''}`
+          : createHash('sha256').update(JSON.stringify(rawQuestion)).digest('hex');
+        if (!rejectedKeys.has(rejectKey)) {
+          rejectedKeys.add(rejectKey);
+          if (warnings.length < 5) {
+            warnings.push(`ENEM ${exam.year}, questão ${rawQuestion?.index || '?'}: ${error.message}`);
+          }
+        }
+      }
+    }
+
+    const insertQuestionSql = `
+      INSERT OR IGNORE INTO questions (
+        id, prompt, support, alternatives, media, language, answer_key, year, day, area, subject,
+        original_number, source, license_reference, explanation, fingerprint
+      ) VALUES (
+        @id, @prompt, @support, @alternatives, @media, @language, @answerKey, @year, @day, @area, @subject,
+        @originalNumber, @source, @licenseReference, @explanation, @fingerprint
+      )
+    `;
+    let pageImported = 0;
+    let pageSkipped = 0;
+    const nextState = {
+      ...state,
+      retryAt: null,
+      rejectedKeys: [...rejectedKeys].slice(-10_000),
+      warnings,
+      pagesCompleted: (state.pagesCompleted || 0) + 1,
+    };
+    const hasMore = page.metadata.hasMore === true;
+    if (hasMore) {
+      nextState.offset += page.metadata.limit;
+      nextState.pageCount += 1;
+    } else if (state.languageIndex === 0 && exam.english) {
+      nextState.languageIndex = 1;
+      nextState.offset = 0;
+      nextState.pageCount = 0;
+    } else {
+      nextState.yearIndex += 1;
+      nextState.languageIndex = 0;
+      nextState.offset = 0;
+      nextState.pageCount = 0;
+    }
+    const done = nextState.yearIndex >= nextState.years.length;
+    await runTransaction(db, async (transactionDb) => {
+      const latest = await transactionDb.prepare('SELECT * FROM import_runs WHERE id = ?').get(runId);
+      if (!latest || latest.status !== 'running' || latest.sync_state !== run.sync_state) return;
+      const insert = transactionDb.prepare(insertQuestionSql);
+      for (const question of questions) {
+        const result = await insert.run(question);
+        if (result.changes) pageImported += 1;
+        else pageSkipped += 1;
+      }
+      await transactionDb.prepare(`
+        UPDATE import_runs
+        SET sync_state = ?, current_year = ?, processed_years = ?, pages_completed = ?,
+          imported_count = ?, duplicate_count = ?, rejected_count = ?, error = ?,
+          status = ?, completed_at = ?
+        WHERE id = ?
+      `).run(
+        JSON.stringify(done ? { ...nextState, phase: 'completed' } : nextState),
+        done ? null : nextState.years[nextState.yearIndex].year,
+        latest.processed_years + (state.yearIndex !== nextState.yearIndex ? 1 : 0),
+        latest.pages_completed + 1,
+        latest.imported_count + pageImported,
+        latest.duplicate_count + pageSkipped,
+        rejectedKeys.size,
+        warnings.length ? `${rejectedKeys.size} questão(ões) recusadas. ${warnings.join(' ')}` : null,
+        done ? 'completed' : 'running',
+        done ? new Date().toISOString() : null,
+        runId,
+      );
+    });
+  } catch (error) {
+    await failRun(error);
+  }
+  return getImportRun(db, runId);
+}
+
 function createServer(options = {}) {
   const db = options.db || createDatabase(options.dbPath || DB_PATH);
   const adminToken = options.adminToken || process.env.ADMIN_TOKEN;
@@ -949,7 +1169,7 @@ function createServer(options = {}) {
     const pathname = url.pathname;
     try {
       if (options.requireAdminToken && request.method === 'POST'
-        && ['/api/admin/import', '/api/admin/sync-enem'].includes(pathname)) {
+        && ['/api/admin/import', '/api/admin/sync-enem', '/api/admin/sync-enem/step'].includes(pathname)) {
         verifyAdminToken(request, adminToken);
       }
 
@@ -1001,19 +1221,27 @@ function createServer(options = {}) {
 
       if (request.method === 'GET' && pathname === '/api/admin/sync-enem') {
         sendJson(response, 200, {
-          job: options.serverless ? null : await getImportRun(db),
-          syncAvailable: !options.serverless,
+          job: await getImportRun(db, url.searchParams.get('id') || undefined),
+          syncAvailable: true,
+          stepBased: Boolean(options.serverless),
         });
         return;
       }
 
-      if (request.method === 'POST' && pathname === '/api/admin/sync-enem') {
-        if (options.serverless) {
-          throw Object.assign(new Error('A sincronização em segundo plano não está disponível na Vercel. Use a importação de arquivo JSON.'), {
-            status: 501,
-            code: 'BACKGROUND_SYNC_UNAVAILABLE',
-          });
+      if (request.method === 'POST' && pathname === '/api/admin/sync-enem/step') {
+        if (!options.serverless) {
+          throw Object.assign(new Error('O avanço por etapas só é usado na hospedagem.'), { status: 404 });
         }
+        const body = await readBody(request);
+        if (typeof body.id !== 'string' || !body.id) {
+          throw Object.assign(new Error('Informe o identificador da sincronização.'), { status: 400 });
+        }
+        const job = await advanceEnemSyncStep(db, body.id, { fetchImpl, serverless: true });
+        sendJson(response, 200, { job });
+        return;
+      }
+
+      if (request.method === 'POST' && pathname === '/api/admin/sync-enem') {
         await readBody(request);
         const running = await db.prepare("SELECT id FROM import_runs WHERE status = 'running' LIMIT 1").get();
         if (running) {
@@ -1026,6 +1254,10 @@ function createServer(options = {}) {
           INSERT INTO import_runs (id, source, status, started_at, total_years)
           VALUES (?, ?, 'running', ?, 0)
         `).run(id, ENEM_SOURCE, startedAt);
+        if (options.serverless) {
+          sendJson(response, 202, { job: await getImportRun(db, id) });
+          return;
+        }
         syncEnemDev(db, id, { fetchImpl, apiDelayMs: options.apiDelayMs }).then((summary) => {
           return db.prepare("UPDATE import_runs SET status = 'completed', completed_at = ?, error = ? WHERE id = ?")
             .run(new Date().toISOString(), summary.warning || null, id);
