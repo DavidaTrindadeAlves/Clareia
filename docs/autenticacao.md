@@ -19,6 +19,8 @@ Para envio confiável de mensagens em produção, configure um provedor SMTP pr�
 
 ## Configurar a Vercel
 
+O repositório configura o preset **Other** para evitar que a Vercel tente iniciar `public/app.js` como uma função Node. Em **Settings → Build and Deployment**, confirme também que **Root Directory** aponta para a raiz do repositório (não para `public`); o comando de build deve ser `npm run build` e o diretório de saída, `public`.
+
 No projeto Clareia da Vercel, abra **Settings → Environment Variables** e adicione estas variáveis para **Production** (e também Preview, se usar previews):
 
 | Nome | Valor |
