@@ -12,6 +12,13 @@ const DAY_INFO = {
   1: { title: 'Linguagens e Ciências Humanas', areas: ['linguagens', 'humanas'], duration: '5h30' },
   2: { title: 'Ciências da Natureza e Matemática', areas: ['natureza', 'matematica'], duration: '5h' },
 };
+const SYNC_TIPS = [
+  { icon: '💧', message: 'Enquanto carregamos suas questões, hidrate o vestibulando: que tal um gole de água?' },
+  { icon: '🧠', message: 'Dica de prova: se uma questão empacar, marque e volte depois. Não deixe uma só roubar seu tempo.' },
+  { icon: '🌿', message: 'Pausa estratégica: solte os ombros e respire fundo. Até o gabarito precisa de um tempinho.' },
+  { icon: '👀', message: 'Descanse a vista por 20 segundos olhando para longe. As questões continuam aqui!' },
+  { icon: '✍️', message: 'Na redação, reserve uns minutinhos no final para revisar sua proposta de intervenção.' },
+];
 const state = {
   view: 'home',
   exam: null,
@@ -27,6 +34,8 @@ const state = {
   essayTimer: null,
   essaySavePending: false,
   syncPoll: null,
+  syncTipTimer: null,
+  syncTipIndex: 0,
 };
 
 function escapeHtml(value = '') {
@@ -105,6 +114,7 @@ function setView(view) {
   state.examTimer = null;
   clearInterval(state.syncPoll);
   state.syncPoll = null;
+  stopSyncTips();
   const appShell = document.querySelector('.app-shell');
   appShell.classList.toggle('exam-mode', view === 'exam');
   appShell.classList.toggle('focus-mode', view === 'exam' && state.focusMode);
@@ -248,6 +258,7 @@ function renderSimulados() {
 }
 
 async function renderAdmin() {
+  stopSyncTips();
   app.innerHTML = '<div class="loading-state">Consultando o banco de questões...</div>';
   try {
     const [stats, syncStatus] = await Promise.all([
@@ -308,6 +319,7 @@ function renderEnemSyncStatus(job) {
   const syncAvailable = button?.dataset.syncAvailable !== 'false';
   if (button) button.disabled = !syncAvailable || Boolean(job && job.status === 'running');
   if (!syncAvailable) {
+    stopSyncTips();
     container.innerHTML = '<div class="empty-state sync-empty">Na Vercel, importe um arquivo JSON autorizado para adicionar questões.</div>';
     return;
   }
@@ -321,8 +333,32 @@ function renderEnemSyncStatus(job) {
     ? `Sincronização em andamento${job.currentYear ? ` — ENEM ${job.currentYear}` : ''}`
     : job.status === 'completed' ? (job.rejected ? 'Sincronização concluída com avisos' : 'Sincronização concluída') : 'Sincronização interrompida';
   const error = job.error ? `<div class="notice sync-error">${escapeHtml(job.error)}${job.status === 'failed' && job.imported ? '<br>As páginas já importadas foram mantidas no banco.' : ''}</div>` : '';
+  const tip = SYNC_TIPS[state.syncTipIndex];
   container.innerHTML = `<div class="sync-progress-copy"><strong>${heading}</strong><span>${details}</span></div>
-    <div class="progress-track sync-progress-track"><div class="progress-fill" style="width:${progress}%"></div></div>${error}`;
+    <div class="progress-track sync-progress-track"><div class="progress-fill" style="width:${progress}%"></div></div>
+    ${job.status === 'running' ? `<div class="sync-tip" aria-live="polite"><span class="sync-tip-icon" aria-hidden="true">${tip.icon}</span><p id="sync-tip-message">${escapeHtml(tip.message)}</p></div>` : ''}${error}`;
+  if (job.status === 'running') startSyncTips();
+  else stopSyncTips();
+}
+
+function stopSyncTips() {
+  clearInterval(state.syncTipTimer);
+  state.syncTipTimer = null;
+  state.syncTipIndex = 0;
+}
+
+function startSyncTips() {
+  if (state.syncTipTimer) return;
+  state.syncTipTimer = setInterval(() => {
+    state.syncTipIndex = (state.syncTipIndex + 1) % SYNC_TIPS.length;
+    const tip = SYNC_TIPS[state.syncTipIndex];
+    const icon = document.querySelector('.sync-tip-icon');
+    const message = document.querySelector('#sync-tip-message');
+    if (icon && message) {
+      icon.textContent = tip.icon;
+      message.textContent = tip.message;
+    }
+  }, 7000);
 }
 
 function watchEnemSync(jobId, stepBased = false, autoSync = false) {
