@@ -209,13 +209,13 @@ class TursoDatabase {
   }
 }
 
-async function createTursoDatabase() {
+async function createTursoDatabase(options = {}) {
   const url = process.env.TURSO_DATABASE_URL;
   const authToken = process.env.TURSO_AUTH_TOKEN;
   if (!url || !authToken) {
     throw new Error('Configure TURSO_DATABASE_URL e TURSO_AUTH_TOKEN nas variáveis de ambiente.');
   }
-  const client = createClient({ url, authToken });
+  const client = options.client || createClient({ url, authToken });
   const db = new TursoDatabase(client);
   await client.batch(
     DATABASE_SCHEMA.split(';').map((statement) => statement.trim()).filter(Boolean),
@@ -227,6 +227,7 @@ async function createTursoDatabase() {
     ['exams', 'language', "TEXT NOT NULL DEFAULT 'espanhol'"],
     ['import_runs', 'rejected_count', 'INTEGER NOT NULL DEFAULT 0'],
     ['import_runs', 'auto_sync', 'INTEGER NOT NULL DEFAULT 0'],
+    ['import_runs', 'sync_state', "TEXT NOT NULL DEFAULT ''"],
     ['essays', 'review_json', 'TEXT'],
     ['essays', 'reviewed_at', 'TEXT'],
   ];
@@ -1254,9 +1255,11 @@ function createServer(options = {}) {
         await readBody(request);
         const job = await runTransaction(db, async (transactionDb) => {
           const previousRun = await transactionDb.prepare(`
-            SELECT id FROM import_runs WHERE source = ? ORDER BY started_at DESC LIMIT 1
+            SELECT id, status FROM import_runs WHERE source = ? ORDER BY started_at DESC LIMIT 1
           `).get(ENEM_SOURCE);
-          if (previousRun) return getImportRun(transactionDb, previousRun.id);
+          if (previousRun && previousRun.status !== 'failed') {
+            return getImportRun(transactionDb, previousRun.id);
+          }
 
           const id = randomUUID();
           await transactionDb.prepare(`

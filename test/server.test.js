@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
+const { createClient } = require('@libsql/client');
 const serverModule = require('../src/server');
 const {
   createDatabase,
@@ -711,6 +712,15 @@ test('inicia automaticamente uma sincronização hospedada sem repetir jobs nem 
   const { job: repeatedJob } = await repeatedStart.json();
   assert.equal(repeatedJob.id, firstJob.id);
 
+  db.prepare("UPDATE import_runs SET status = 'failed' WHERE id = ?").run(firstJob.id);
+  const retryStart = await startAutoSync();
+  const { job: retryJob } = await retryStart.json();
+  assert.equal(retryJob.status, 'running');
+  assert.notEqual(retryJob.id, firstJob.id);
+
+  const repeatedRetry = await startAutoSync();
+  assert.equal((await repeatedRetry.json()).job.id, retryJob.id);
+
   const manualStart = await fetch(`${baseUrl}/api/admin/sync-enem`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -722,11 +732,11 @@ test('inicia automaticamente uma sincronização hospedada sem repetir jobs nem 
     const step = await fetch(`${baseUrl}/api/admin/sync-enem/step`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: firstJob.id }),
+      body: JSON.stringify({ id: retryJob.id }),
     });
     assert.equal(step.status, 200);
   }
-  const status = await fetch(`${baseUrl}/api/admin/sync-enem?id=${firstJob.id}`);
+  const status = await fetch(`${baseUrl}/api/admin/sync-enem?id=${retryJob.id}`);
   const { job: completedJob } = await status.json();
   assert.equal(completedJob.status, 'completed');
 });
@@ -756,6 +766,50 @@ test('adapts Turso query results and named parameters', async () => {
     ['question-1'],
     { id: 'question-1' },
   ]);
+});
+
+test('adiciona sync_state em bancos Turso existentes', async (t) => {
+  const previousUrl = process.env.TURSO_DATABASE_URL;
+  const previousToken = process.env.TURSO_AUTH_TOKEN;
+  const databaseUrl = 'file::memory:';
+  let legacyClient = createClient({ url: databaseUrl });
+  let db;
+
+  t.after(async () => {
+    if (db) await db.close();
+    if (legacyClient) await legacyClient.close();
+    if (typeof previousUrl === 'undefined') delete process.env.TURSO_DATABASE_URL;
+    else process.env.TURSO_DATABASE_URL = previousUrl;
+    if (typeof previousToken === 'undefined') delete process.env.TURSO_AUTH_TOKEN;
+    else process.env.TURSO_AUTH_TOKEN = previousToken;
+  });
+
+  await legacyClient.execute(`
+    CREATE TABLE import_runs (
+      id TEXT PRIMARY KEY,
+      source TEXT NOT NULL,
+      status TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      total_years INTEGER NOT NULL,
+      processed_years INTEGER NOT NULL DEFAULT 0,
+      pages_completed INTEGER NOT NULL DEFAULT 0,
+      imported_count INTEGER NOT NULL DEFAULT 0,
+      duplicate_count INTEGER NOT NULL DEFAULT 0,
+      rejected_count INTEGER NOT NULL DEFAULT 0,
+      auto_sync INTEGER NOT NULL DEFAULT 0,
+      error TEXT
+    )
+  `);
+  await legacyClient.close();
+  legacyClient = null;
+
+  process.env.TURSO_DATABASE_URL = databaseUrl;
+  process.env.TURSO_AUTH_TOKEN = 'local-test-token';
+  db = await createTursoDatabase({ client: legacyClient });
+  legacyClient = null;
+
+  const columns = await db.prepare('PRAGMA table_info(import_runs)').all();
+  assert.equal(columns.find((column) => column.name === 'sync_state').dflt_value, "''");
 });
 
 test('runs imports and exam creation through the Turso-compatible database adapter', async (t) => {

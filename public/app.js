@@ -255,7 +255,7 @@ async function renderAdmin() {
       api('/api/admin/sync-enem'),
     ]);
     let syncJob = syncStatus.job;
-    if (syncStatus.stepBased && !syncJob) {
+    if (syncStatus.stepBased && (!syncJob || syncJob.status === 'failed')) {
       const { job } = await api('/api/admin/sync-enem/auto', { method: 'POST', body: '{}' });
       syncJob = job;
     }
