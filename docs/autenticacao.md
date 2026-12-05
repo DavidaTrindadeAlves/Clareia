@@ -29,6 +29,7 @@ No projeto Clareia da Vercel, abra **Settings → Environment Variables** e adic
 | `SUPABASE_ANON_KEY` | Chave pública anon/publishable do Supabase |
 | `GEMINI_API_KEY` | Chave privada do Gemini API para habilitar a IA de redação na versão publicada |
 | `GEMINI_MODEL` | Opcional; modelo Gemini (padrão: `gemini-3.5-flash-lite`) |
+| `ADMIN_EMAILS` | Emails de quem pode acessar o Banco de questões, separados por vírgula |
 
 Mantenha também as variáveis já usadas pelo projeto:
 
@@ -36,7 +37,7 @@ Mantenha também as variáveis já usadas pelo projeto:
 - `TURSO_AUTH_TOKEN`
 - `ADMIN_TOKEN`
 
-Não cadastre `service_role` no Clareia nem exponha `GEMINI_API_KEY` no navegador ou no repositório. Crie a chave em [Google AI Studio](https://aistudio.google.com/apikey). Depois de salvar as variáveis, publique um novo deployment.
+Os emails informados em `ADMIN_EMAILS` controlam o acesso à área administrativa; somente esses usuários podem abrir o Banco de questões. `ADMIN_TOKEN` continua protegendo importações e sincronizações manuais. Não cadastre `service_role` no Clareia nem exponha `GEMINI_API_KEY` no navegador ou no repositório. Crie a chave em [Google AI Studio](https://aistudio.google.com/apikey). Depois de salvar as variáveis, publique um novo deployment.
 
 ## Como o acesso funciona
 

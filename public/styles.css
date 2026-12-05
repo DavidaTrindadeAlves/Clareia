@@ -27,6 +27,7 @@ button { cursor: pointer; }
 .sidebar-label { padding: 49px 12px 12px; color: #9ba4a3; font-size: 10px; font-weight: 700; letter-spacing: 1.4px; }
 .side-nav { display: grid; gap: 5px; }
 .nav-link { display: flex; align-items: center; gap: 13px; width: 100%; padding: 12px 13px; border: 0; border-radius: 9px; background: transparent; color: #66716f; text-align: left; font-size: 13px; font-weight: 600; transition: background .16s, color .16s; }
+[data-admin-only][hidden] { display: none !important; }
 .nav-link:hover { background: #f5f8f6; color: var(--green); }
 .nav-link.active { background: #eaf4ef; color: var(--green-dark); }
 .nav-icon { display: inline-grid; width: 19px; place-items: center; font-size: 18px; font-weight: 500; }

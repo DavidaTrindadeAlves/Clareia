@@ -20,7 +20,7 @@
           <button class="nav-link active" type="button" data-nav="home"><span class="nav-icon">⌂</span>Início</button>
           <button class="nav-link" type="button" data-nav="simulados"><span class="nav-icon">▤</span>Simulados</button>
           <button class="nav-link" type="button" data-nav="redacao"><span class="nav-icon">✎</span>Redação</button>
-          <button class="nav-link" type="button" data-nav="admin"><span class="nav-icon">⌘</span>Banco de questões</button>
+          <button class="nav-link" type="button" data-nav="admin" data-admin-only hidden><span class="nav-icon">⌘</span>Banco de questões</button>
         </nav>
         <div class="sidebar-bottom">
           <div class="study-note">
@@ -44,7 +44,7 @@
             <span class="account-email" id="account-email"></span>
             <button class="button button-secondary signout-button" id="signout-button" type="button" data-auth-action="logout" hidden>Sair</button>
             <button class="icon-button theme-toggle" type="button" data-action="toggle-theme" aria-label="Ativar modo escuro" title="Ativar modo escuro">☾</button>
-            <button class="icon-button" type="button" data-nav="admin" aria-label="Abrir banco de questões">⚙</button>
+            <button class="icon-button" type="button" data-nav="admin" data-admin-only hidden aria-label="Abrir banco de questões">⚙</button>
           </div>
         </header>
         <div id="app" class="content" aria-live="polite">

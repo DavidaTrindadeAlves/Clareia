@@ -39,6 +39,7 @@ const state = {
   authRequired: false,
   authClient: null,
   authUser: null,
+  isAdmin: false,
   authMode: 'login',
   authEmail: '',
 };
@@ -125,6 +126,10 @@ function setView(view) {
     renderAuth('login');
     return;
   }
+  if (view === 'admin' && !state.isAdmin) {
+    notify('Esta área é restrita a administradores.', 'error');
+    return;
+  }
   state.view = view;
   state.examTimer && clearInterval(state.examTimer);
   state.examTimer = null;
@@ -165,6 +170,9 @@ function updateAccountDisplay() {
   const profileName = document.querySelector('#profile-name');
   const profileSubtitle = document.querySelector('#profile-subtitle');
   const profileAvatar = document.querySelector('#profile-avatar');
+  document.querySelectorAll('[data-admin-only]').forEach((item) => {
+    item.hidden = !state.isAdmin;
+  });
   if (accountEmail) accountEmail.textContent = state.authUser?.email || '';
   if (signOutButton) signOutButton.hidden = !state.authUser;
   if (profileName) profileName.textContent = state.authUser?.email || 'Estudante';
@@ -177,12 +185,14 @@ function updateAccountDisplay() {
   }
 }
 
-function activateUser(user) {
+async function activateUser(user) {
   if (!isConfirmedUser(user)) {
     renderAuth('login', 'Confirme seu email antes de entrar.');
     return;
   }
+  const adminAccess = await api('/api/admin/access');
   state.authUser = user;
+  state.isAdmin = adminAccess.isAdmin === true;
   document.querySelector('.app-shell').classList.remove('auth-mode');
   updateAccountDisplay();
   if (state.view === 'auth') setView('home');
@@ -300,7 +310,7 @@ async function submitAuthForm(event) {
         renderAuth('login', 'Confirme seu email pelo link enviado antes de entrar.');
         return;
       }
-      activateUser(data.user);
+      await activateUser(data.user);
     } else if (mode === 'signup') {
       validateNewPassword(password);
       if (password !== form.elements['confirm-password'].value) throw new Error('As senhas não coincidem.');
@@ -310,7 +320,7 @@ async function submitAuthForm(event) {
         options: { emailRedirectTo: window.location.origin },
       });
       if (error) throw new Error(error.message);
-      if (isConfirmedUser(data.user) && data.session) activateUser(data.user);
+      if (isConfirmedUser(data.user) && data.session) await activateUser(data.user);
       else renderAuth('check-email', `Enviamos um link de confirmação para ${email}. Confirme o endereço para liberar sua conta.`, {
         allowResendConfirmation: true,
       });
@@ -326,7 +336,7 @@ async function submitAuthForm(event) {
       const { data, error } = await state.authClient.auth.updateUser({ password });
       if (error) throw new Error(error.message);
       window.history.replaceState({}, '', window.location.pathname);
-      activateUser(data.user);
+      await activateUser(data.user);
     }
   } catch (error) {
     renderAuth(mode, error.message);
@@ -341,6 +351,7 @@ async function initializeApp() {
     const authConfig = await api('/api/auth/config');
     state.authRequired = authConfig.enabled;
     if (!state.authRequired) {
+      state.isAdmin = true;
       updateAccountDisplay();
       setView('home');
       return;
@@ -373,6 +384,8 @@ async function initializeApp() {
         setTimeout(() => renderAuth('reset'), 0);
       } else if (event === 'SIGNED_OUT' && state.authUser) {
         state.authUser = null;
+        state.isAdmin = false;
+        updateAccountDisplay();
         setTimeout(() => renderAuth('login', 'Sua sessão foi encerrada. Entre novamente para continuar.'), 0);
       }
     });
@@ -386,7 +399,7 @@ async function initializeApp() {
           renderAuth('reset');
           return;
         }
-        activateUser(user);
+        await activateUser(user);
         setView('home');
         return;
       }
@@ -413,6 +426,8 @@ async function initializeApp() {
 async function signOutUser() {
   try {
     state.authUser = null;
+    state.isAdmin = false;
+    updateAccountDisplay();
     await state.authClient.auth.signOut();
     renderAuth('login', 'Você saiu da sua conta.');
   } catch (error) {
@@ -992,9 +1007,11 @@ async function renderEssays() {
       : essays.find((essay) => essay.id === state.essayId) || essays[0] || null;
     state.essayId = currentEssay ? currentEssay.id : null;
     const usesGemini = aiStatus.provider === 'gemini';
-    const aiStatusMarkup = aiStatus.available
-      ? `<div class="notice ai-notice ai-ready"><strong>${usesGemini ? 'Gemini disponível:' : 'IA local disponível:'}</strong> ${escapeHtml(aiStatus.model)} está pronto. ${usesGemini ? 'Os textos enviados para avaliação são processados pelo Google Gemini.' : 'O Ollama processa os textos neste computador.'}</div>`
-      : `<div class="notice ai-notice"><strong>${usesGemini ? 'Gemini indisponível:' : 'IA local indisponível:'}</strong> ${escapeHtml(aiStatus.message)}${usesGemini ? '' : `<br><a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">Baixar Ollama</a> e depois executar <code>ollama pull ${escapeHtml(aiStatus.model)}</code>.`}</div>`;
+    const aiStatusMarkup = !state.isAdmin
+      ? ''
+      : aiStatus.available
+        ? `<div class="notice ai-notice ai-ready"><strong>${usesGemini ? 'Gemini disponível:' : 'IA local disponível:'}</strong> ${escapeHtml(aiStatus.model)} está pronto. ${usesGemini ? 'Os textos enviados para avaliação são processados pelo Google Gemini.' : 'O Ollama processa os textos neste computador.'}</div>`
+        : `<div class="notice ai-notice"><strong>${usesGemini ? 'Gemini indisponível:' : 'IA local indisponível:'}</strong> ${escapeHtml(aiStatus.message)}${usesGemini ? '' : `<br><a href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">Baixar Ollama</a> e depois executar <code>ollama pull ${escapeHtml(aiStatus.model)}</code>.`}</div>`;
     app.innerHTML = `<div class="page-heading"><div class="eyebrow">Escrita e reflexão</div><h1>Hora da redação</h1><p>Escreva com calma. Seu rascunho é salvo automaticamente.</p></div>
       ${aiStatusMarkup}
       <div class="notice"><strong>Sobre a IA:</strong> no site publicado, a redação e os textos de apoio são enviados ao Google Gemini para processamento; evite incluir dados pessoais. A avaliação é uma estimativa formativa, nunca uma nota oficial do ENEM.</div>

@@ -693,6 +693,14 @@ function verifyAdminToken(request, expectedToken) {
   }
 }
 
+function isAdminEmail(email, adminEmails) {
+  if (typeof email !== 'string' || !email.trim()) return false;
+  const allowedEmails = String(adminEmails || '').split(/[,\n;]/)
+    .map((value) => value.trim().toLocaleLowerCase())
+    .filter(Boolean);
+  return allowedEmails.includes(email.trim().toLocaleLowerCase());
+}
+
 async function getExamQuestions(db, examId, includeAnswers = false) {
   const rows = await db.prepare(`
     SELECT eq.position, eq.selected_answer, eq.marked, q.id, q.prompt, q.support,
@@ -1291,6 +1299,7 @@ async function advanceEnemSyncStep(db, runId, options = {}) {
 function createServer(options = {}) {
   const db = options.db || createDatabase(options.dbPath || DB_PATH);
   const adminToken = options.adminToken || process.env.ADMIN_TOKEN;
+  const adminEmails = options.adminEmails ?? process.env.ADMIN_EMAILS ?? '';
   if (options.requireAdminToken && !adminToken) {
     throw new Error('Configure ADMIN_TOKEN para proteger as ações administrativas.');
   }
@@ -1353,6 +1362,16 @@ function createServer(options = {}) {
           sendJson(response, 403, { error: 'Confirme seu email antes de usar o Clareia.', code: 'EMAIL_NOT_CONFIRMED' });
           return;
         }
+      }
+
+      const currentUserIsAdmin = !requireAuth || isAdminEmail(authUser?.email, adminEmails);
+      if (request.method === 'GET' && pathname === '/api/admin/access') {
+        sendJson(response, 200, { isAdmin: currentUserIsAdmin });
+        return;
+      }
+      if (requireAuth && pathname.startsWith('/api/admin/') && !currentUserIsAdmin) {
+        sendJson(response, 403, { error: 'Esta área é restrita a administradores.', code: 'ADMIN_REQUIRED' });
+        return;
       }
 
       if (options.requireAdminToken && request.method === 'POST'
@@ -1689,7 +1708,8 @@ function createServer(options = {}) {
       }
 
       if (request.method === 'GET' && pathname === '/api/ai/status') {
-        sendJson(response, 200, await getEssayAiStatus(essayAiConfig));
+        const status = await getEssayAiStatus(essayAiConfig);
+        sendJson(response, 200, currentUserIsAdmin ? status : { available: status.available });
         return;
       }
 

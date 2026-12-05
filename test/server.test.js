@@ -939,6 +939,10 @@ test('exige sessão Supabase confirmada e isola simulados e redações por conta
     requireAuth: true,
     requireAdminToken: true,
     adminToken: 'test-admin-token',
+    adminEmails: ' A@example.com ; ',
+    aiProvider: 'gemini',
+    geminiApiKey: 'server-only-test-key',
+    geminiModel: 'test-model',
     authClient,
     supabaseUrl: 'https://auth.example.com',
     supabaseAnonKey: 'public-test-key',
@@ -962,6 +966,17 @@ test('exige sessão Supabase confirmada e isola simulados e redações por conta
   assert.equal((await request('/api/dashboard')).status, 401);
   assert.equal((await request('/api/dashboard', 'invalid')).status, 401);
   assert.equal((await request('/api/dashboard', 'token-unconfirmed')).status, 403);
+  assert.deepEqual(await (await request('/api/admin/access', 'token-a')).json(), { isAdmin: true });
+  assert.deepEqual(await (await request('/api/admin/access', 'token-b')).json(), { isAdmin: false });
+  assert.equal((await request('/api/admin/stats', 'token-b')).status, 403);
+  assert.deepEqual(await (await request('/api/ai/status', 'token-b')).json(), { available: true });
+  assert.deepEqual(await (await request('/api/ai/status', 'token-a')).json(), {
+    available: true,
+    provider: 'gemini',
+    model: 'test-model',
+    reason: 'ready',
+    message: 'Gemini disponível. O texto será enviado ao Google para processamento.',
+  });
 
   const dashboardA = await (await request('/api/dashboard', 'token-a')).json();
   assert.equal(dashboardA.completedCount, 1);
