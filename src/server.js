@@ -1775,7 +1775,7 @@ async function vercelHandler(request, response) {
     if (!response.headersSent && !response.destroyed) {
       response.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
       response.end(JSON.stringify({
-        error: 'Não foi possível iniciar a API. Confira TURSO_DATABASE_URL, TURSO_AUTH_TOKEN, SUPABASE_URL e SUPABASE_ANON_KEY na Vercel.',
+        error: 'Não foi possível iniciar a API. Confira TURSO_DATABASE_URL, TURSO_AUTH_TOKEN, SUPABASE_URL, SUPABASE_ANON_KEY e ADMIN_TOKEN na Vercel.',
       }));
     }
   }

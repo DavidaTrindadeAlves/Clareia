@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const { createClient } = require('@libsql/client');
+const vercelApiHandler = require('../api');
 const serverModule = require('../src/server');
 const {
   createDatabase,
@@ -36,6 +37,13 @@ test('exports a default function for Vercel while keeping local server helpers a
   assert.equal(typeof serverModule, 'function');
   assert.equal(typeof serverModule.createServer, 'function');
   assert.equal(typeof serverModule.createDatabase, 'function');
+});
+
+test('restores nested API paths and preserves query parameters after Vercel rewrite', () => {
+  assert.equal(
+    vercelApiHandler.restoreRequestUrl('/api/index?__apiPath=auth%2Fconfig&returnTo=%2Fhome'),
+    '/api/auth/config?returnTo=%2Fhome',
+  );
 });
 
 test('importa questões com proveniência, monta a prova completa e só libera o gabarito ao finalizar', async (t) => {
