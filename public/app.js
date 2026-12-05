@@ -210,6 +210,10 @@ function renderAuth(mode = 'login', message = '', { allowResendConfirmation = fa
   const showEmail = ['login', 'signup', 'recover'].includes(mode);
   const showPassword = ['login', 'signup', 'reset'].includes(mode);
   const passwordLabel = mode === 'reset' ? 'Nova senha' : 'Senha';
+  const confirmationEmailField = mode === 'check-email' && allowResendConfirmation ? `
+    <label class="auth-field">Email
+      <input id="auth-confirm-email" type="email" autocomplete="email" maxlength="254" value="${escapeHtml(state.authEmail)}" required>
+    </label>` : '';
   const formFields = showEmail ? `
     <label class="auth-field">Email
       <input type="email" name="email" autocomplete="email" maxlength="254" value="${escapeHtml(state.authEmail)}" required>
@@ -247,7 +251,7 @@ function renderAuth(mode = 'login', message = '', { allowResendConfirmation = fa
     formMarkup = `${allowResendConfirmation ? '<button class="button auth-submit" type="button" data-auth-action="resend-confirmation">Reenviar email de confirmação</button>' : ''}<button class="button auth-submit" type="button" data-auth-mode="login">Voltar para entrar</button>`;
   }
   const links = mode === 'login'
-    ? '<div class="auth-links"><button type="button" data-auth-mode="recover">Esqueci minha senha</button><button type="button" data-auth-action="resend-confirmation">Reenviar confirmação de email</button><span>Não tem conta? <button type="button" data-auth-mode="signup">Criar conta</button></span></div>'
+    ? '<div class="auth-links"><button type="button" data-auth-mode="recover">Esqueci minha senha</button><span>Não tem conta? <button type="button" data-auth-mode="signup">Criar conta</button></span></div>'
     : mode === 'signup' || mode === 'recover'
       ? '<div class="auth-links"><span>Já tem conta? <button type="button" data-auth-mode="login">Entrar</button></span></div>'
       : '';
@@ -260,7 +264,7 @@ function renderAuth(mode = 'login', message = '', { allowResendConfirmation = fa
     <div class="eyebrow">Sua preparação, no seu espaço</div>
     <h1>${heading[0]}</h1>
     <p class="auth-intro">${heading[1]}</p>
-    ${messageMarkup}${formMarkup}${links}
+    ${messageMarkup}${confirmationEmailField}${formMarkup}${links}
     <p class="auth-security">Sua senha é protegida pelo Supabase e nunca é armazenada pelo Clareia.</p>
   </section>`;
   document.querySelector('#auth-form')?.addEventListener('submit', submitAuthForm);
@@ -407,9 +411,15 @@ async function initializeApp() {
     }
     if (callbackError) {
       const expiredLink = callbackError.code === 'otp_expired';
-      renderAuth('login', expiredLink
-        ? 'Este link de confirmação expirou ou já foi usado. Digite seu email e solicite um novo link abaixo.'
-        : 'Não foi possível confirmar o email. Você pode solicitar um novo link abaixo.');
+      if (expiredLink && isRecoveryFlow) {
+        renderAuth('login', 'Esse link de recuperação expirou ou já foi usado. Solicite outro.');
+      } else if (expiredLink) {
+        renderAuth('check-email', 'Este link de confirmação expirou ou já foi usado. Informe seu email para receber outro.', {
+          allowResendConfirmation: true,
+        });
+      } else {
+        renderAuth('login', 'Não foi possível confirmar o email. Tente novamente ou solicite ajuda.');
+      }
       return;
     }
     if (isRecoveryFlow) {
@@ -1192,9 +1202,10 @@ document.addEventListener('click', async (event) => {
   }
   if (authAction?.dataset.authAction === 'resend-confirmation') {
     event.preventDefault();
-    const email = document.querySelector('#auth-form [name="email"]')?.value.trim().toLowerCase() || state.authEmail;
-    if (!email) {
-      renderAuth('login', 'Digite seu email para reenviar o link de confirmação.');
+    const emailInput = document.querySelector('#auth-confirm-email');
+    const email = emailInput?.value.trim().toLowerCase() || '';
+    if (!emailInput?.checkValidity()) {
+      emailInput?.reportValidity();
       return;
     }
     state.authEmail = email;
