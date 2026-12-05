@@ -36,6 +36,11 @@ const state = {
   syncPoll: null,
   syncTipTimer: null,
   syncTipIndex: 0,
+  authRequired: false,
+  authClient: null,
+  authUser: null,
+  authMode: 'login',
+  authEmail: '',
 };
 
 function escapeHtml(value = '') {
@@ -49,9 +54,15 @@ function escapeHtml(value = '') {
 }
 
 async function api(url, options = {}) {
+  const headers = { 'content-type': 'application/json', ...(options.headers || {}) };
+  if (state.authRequired && state.authClient) {
+    const { data: { session } } = await state.authClient.auth.getSession();
+    if (session?.access_token) headers.authorization = `Bearer ${session.access_token}`;
+  }
   const response = await fetch(url, {
     ...options,
-    headers: { 'content-type': 'application/json', ...(options.headers || {}) },
+    credentials: 'same-origin',
+    headers,
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -109,6 +120,10 @@ function toggleTheme() {
 }
 
 function setView(view) {
+  if (state.authRequired && !state.authUser && view !== 'auth') {
+    renderAuth('login');
+    return;
+  }
   state.view = view;
   state.examTimer && clearInterval(state.examTimer);
   state.examTimer = null;
@@ -136,6 +151,220 @@ function setView(view) {
   else if (view === 'redacao') renderEssays();
   else if (view === 'exam') renderExam();
   else if (view === 'results') renderResults();
+}
+
+function isConfirmedUser(user) {
+  return Boolean(user && (user.email_confirmed_at || user.confirmed_at));
+}
+
+function updateAccountDisplay() {
+  const accountEmail = document.querySelector('#account-email');
+  const signOutButton = document.querySelector('#signout-button');
+  const localBadge = document.querySelector('#storage-badge');
+  const profileName = document.querySelector('#profile-name');
+  const profileSubtitle = document.querySelector('#profile-subtitle');
+  const profileAvatar = document.querySelector('#profile-avatar');
+  if (accountEmail) accountEmail.textContent = state.authUser?.email || '';
+  if (signOutButton) signOutButton.hidden = !state.authUser;
+  if (profileName) profileName.textContent = state.authUser?.email || 'Estudante';
+  if (profileSubtitle) profileSubtitle.textContent = state.authUser ? 'Minha conta' : 'Minha jornada';
+  if (profileAvatar) profileAvatar.textContent = state.authUser?.email?.[0]?.toUpperCase() || 'E';
+  if (localBadge) {
+    localBadge.innerHTML = state.authRequired
+      ? '<span></span> Conta conectada'
+      : '<span></span> Seus dados ficam neste dispositivo';
+  }
+}
+
+function activateUser(user) {
+  if (!isConfirmedUser(user)) {
+    renderAuth('login', 'Confirme seu email antes de entrar.');
+    return;
+  }
+  state.authUser = user;
+  document.querySelector('.app-shell').classList.remove('auth-mode');
+  updateAccountDisplay();
+  if (state.view === 'auth') setView('home');
+}
+
+function renderAuth(mode = 'login', message = '') {
+  const appShell = document.querySelector('.app-shell');
+  const heading = {
+    login: ['Boas-vindas de volta', 'Entre para continuar sua preparação.'],
+    signup: ['Crie sua conta', 'Sua jornada de estudos começa com um passo.'],
+    recover: ['Recuperar senha', 'Enviaremos um link para o email cadastrado.'],
+    reset: ['Nova senha', 'Escolha uma senha forte para proteger sua conta.'],
+    'check-email': ['Confira seu email', 'Enviamos as instruções para continuar.'],
+  }[mode] || ['Acesse o Clareia', 'Entre para continuar sua preparação.'];
+  const showEmail = ['login', 'signup', 'recover'].includes(mode);
+  const showPassword = ['login', 'signup', 'reset'].includes(mode);
+  const passwordLabel = mode === 'reset' ? 'Nova senha' : 'Senha';
+  const formFields = showEmail ? `
+    <label class="auth-field">Email
+      <input type="email" name="email" autocomplete="email" maxlength="254" value="${escapeHtml(state.authEmail)}" required>
+    </label>` : '';
+  const passwordFields = showPassword ? `
+    <label class="auth-field">${passwordLabel}
+      <input type="password" name="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" ${mode === 'login' ? '' : 'minlength="12"'} required>
+      ${mode !== 'login' ? '<small>Use pelo menos 12 caracteres.</small>' : ''}
+    </label>
+    ${mode === 'signup' || mode === 'reset' ? `
+      <label class="auth-field">Confirme a senha
+        <input type="password" name="confirm-password" autocomplete="new-password" minlength="12" required>
+      </label>` : ''}` : '';
+  const messageMarkup = message ? `<div class="auth-message" role="status">${escapeHtml(message)}</div>` : '';
+  let formMarkup = '';
+  if (['login', 'signup', 'recover', 'reset'].includes(mode)) {
+    const buttonLabel = {
+      login: 'Entrar',
+      signup: 'Criar conta',
+      recover: 'Enviar link de recuperação',
+      reset: 'Salvar nova senha',
+    }[mode];
+    formMarkup = `<form id="auth-form" class="auth-form" data-auth-mode="${mode}">
+      ${formFields}${passwordFields}
+      <button class="button auth-submit" type="submit">${buttonLabel}</button>
+    </form>`;
+  } else {
+    formMarkup = `<button class="button auth-submit" type="button" data-auth-mode="login">Voltar para entrar</button>`;
+  }
+  const links = mode === 'login'
+    ? '<div class="auth-links"><button type="button" data-auth-mode="recover">Esqueci minha senha</button><span>Não tem conta? <button type="button" data-auth-mode="signup">Criar conta</button></span></div>'
+    : mode === 'signup' || mode === 'recover'
+      ? '<div class="auth-links"><span>Já tem conta? <button type="button" data-auth-mode="login">Entrar</button></span></div>'
+      : '';
+  state.view = 'auth';
+  state.authMode = mode;
+  appShell.classList.add('auth-mode');
+  pageTitle.textContent = 'Acesso à conta';
+  app.innerHTML = `<section class="auth-card">
+    <div class="auth-brand"><span class="brand-mark" aria-hidden="true">c</span><span>clareia<span class="brand-dot">.</span></span></div>
+    <div class="eyebrow">Sua preparação, no seu espaço</div>
+    <h1>${heading[0]}</h1>
+    <p class="auth-intro">${heading[1]}</p>
+    ${messageMarkup}${formMarkup}${links}
+    <p class="auth-security">Sua senha é protegida pelo Supabase e nunca é armazenada pelo Clareia.</p>
+  </section>`;
+  document.querySelector('#auth-form')?.addEventListener('submit', submitAuthForm);
+  updateAccountDisplay();
+}
+
+async function submitAuthForm(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const mode = form.dataset.authMode;
+  const submit = form.querySelector('button[type="submit"]');
+  const email = form.elements.email?.value.trim().toLowerCase();
+  const password = form.elements.password?.value;
+  state.authEmail = email || state.authEmail;
+  submit.disabled = true;
+  try {
+    if (mode === 'login') {
+      const { data, error } = await state.authClient.auth.signInWithPassword({ email, password });
+      if (error) {
+        if (error.status === 400 || error.status === 401) {
+          throw new Error('Email ou senha incorretos. Se acabou de se cadastrar, confirme seu email primeiro.');
+        }
+        throw new Error(error.message);
+      }
+      if (!isConfirmedUser(data.user)) {
+        await state.authClient.auth.signOut();
+        renderAuth('login', 'Confirme seu email pelo link enviado antes de entrar.');
+        return;
+      }
+      activateUser(data.user);
+    } else if (mode === 'signup') {
+      if (password.length < 12) throw new Error('A senha precisa ter pelo menos 12 caracteres.');
+      if (password !== form.elements['confirm-password'].value) throw new Error('As senhas não coincidem.');
+      const { data, error } = await state.authClient.auth.signUp({
+        email,
+        password,
+        options: { emailRedirectTo: window.location.origin },
+      });
+      if (error) throw new Error(error.message);
+      if (isConfirmedUser(data.user) && data.session) activateUser(data.user);
+      else renderAuth('check-email', `Enviamos um link de confirmação para ${email}. Confirme o endereço para liberar sua conta.`);
+    } else if (mode === 'recover') {
+      const { error } = await state.authClient.auth.resetPasswordForEmail(email, {
+        redirectTo: `${window.location.origin}/?auth=recovery`,
+      });
+      if (error) throw new Error(error.message);
+      renderAuth('check-email', 'Se esse email estiver cadastrado, você receberá um link para redefinir a senha.');
+    } else if (mode === 'reset') {
+      if (password.length < 12) throw new Error('A senha precisa ter pelo menos 12 caracteres.');
+      if (password !== form.elements['confirm-password'].value) throw new Error('As senhas não coincidem.');
+      const { data, error } = await state.authClient.auth.updateUser({ password });
+      if (error) throw new Error(error.message);
+      window.history.replaceState({}, '', window.location.pathname);
+      activateUser(data.user);
+    }
+  } catch (error) {
+    renderAuth(mode, error.message);
+  } finally {
+    if (submit.isConnected) submit.disabled = false;
+  }
+}
+
+async function initializeApp() {
+  updateThemeControls();
+  try {
+    const authConfig = await api('/api/auth/config');
+    state.authRequired = authConfig.enabled;
+    if (!state.authRequired) {
+      updateAccountDisplay();
+      setView('home');
+      return;
+    }
+    if (!window.ClareiaAuth?.createClient || !authConfig.supabaseUrl || !authConfig.supabaseAnonKey) {
+      throw new Error('A configuração de autenticação está incompleta. Confira as variáveis do Supabase na Vercel.');
+    }
+    state.authClient = window.ClareiaAuth.createClient(authConfig.supabaseUrl, authConfig.supabaseAnonKey, {
+      auth: { flowType: 'pkce', persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+    });
+    state.authClient.auth.onAuthStateChange((event) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setTimeout(() => renderAuth('reset'), 0);
+      } else if (event === 'SIGNED_OUT' && state.authUser) {
+        state.authUser = null;
+        setTimeout(() => renderAuth('login', 'Sua sessão foi encerrada. Entre novamente para continuar.'), 0);
+      }
+    });
+    const { data: { session }, error } = await state.authClient.auth.getSession();
+    if (error) throw error;
+    const isRecoveryFlow = new URLSearchParams(window.location.search).get('auth') === 'recovery';
+    if (session) {
+      const { data: { user }, error: userError } = await state.authClient.auth.getUser();
+      if (!userError && isConfirmedUser(user)) {
+        if (isRecoveryFlow) {
+          renderAuth('reset');
+          return;
+        }
+        activateUser(user);
+        setView('home');
+        return;
+      }
+      await state.authClient.auth.signOut();
+    }
+    if (isRecoveryFlow) {
+      renderAuth('login', 'Esse link de recuperação expirou ou já foi usado. Solicite outro.');
+      return;
+    }
+    renderAuth('login');
+  } catch (error) {
+    if (state.authRequired) document.querySelector('.app-shell').classList.add('auth-mode');
+    app.innerHTML = `<div class="notice"><strong>Não foi possível iniciar o Clareia.</strong><br>${escapeHtml(error.message)}</div>`;
+  }
+}
+
+async function signOutUser() {
+  try {
+    state.authUser = null;
+    await state.authClient.auth.signOut();
+    renderAuth('login', 'Você saiu da sua conta.');
+  } catch (error) {
+    renderAuth('login', 'Não foi possível confirmar o encerramento da sessão. Tente novamente.');
+    notify(error.message, 'error');
+  }
 }
 
 function formatDate(value) {
@@ -874,6 +1103,19 @@ async function reviewEssay(action) {
 }
 
 document.addEventListener('click', async (event) => {
+  const authMode = event.target.closest('[data-auth-mode]');
+  if (authMode) {
+    event.preventDefault();
+    state.authEmail = document.querySelector('#auth-form [name="email"]')?.value.trim().toLowerCase() || state.authEmail;
+    renderAuth(authMode.dataset.authMode);
+    return;
+  }
+  const authAction = event.target.closest('[data-auth-action]');
+  if (authAction?.dataset.authAction === 'logout') {
+    event.preventDefault();
+    await signOutUser();
+    return;
+  }
   const navigation = event.target.closest('[data-nav]');
   if (navigation) {
     event.preventDefault();
@@ -904,5 +1146,4 @@ document.addEventListener('click', async (event) => {
 
 document.documentElement.dataset.theme = state.theme;
 document.querySelector('meta[name="theme-color"]').content = state.theme === 'dark' ? '#111816' : '#111827';
-setView('home');
-updateThemeControls();
+initializeApp();

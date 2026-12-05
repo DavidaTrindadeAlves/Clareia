@@ -4,11 +4,17 @@
   "private": true,
   "description": "Plataforma local de simulados e acompanhamento do ENEM",
   "scripts": {
+    "build": "esbuild public/auth-client-entry.js --bundle --format=iife --outfile=public/auth-client.js",
+    "prestart": "npm run build",
     "start": "node --disable-warning=ExperimentalWarning src/server.js",
     "test": "node --disable-warning=ExperimentalWarning --test"
   },
   "dependencies": {
-    "@libsql/client": "^0.18.0"
+    "@libsql/client": "^0.18.0",
+    "@supabase/supabase-js": "^2.120.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   },
   "engines": {
     "node": ">=22.5"

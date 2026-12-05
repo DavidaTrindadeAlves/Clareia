@@ -768,6 +768,132 @@ test('adapts Turso query results and named parameters', async () => {
   ]);
 });
 
+test('exige sessão Supabase confirmada e isola simulados e redações por conta', async (t) => {
+  const db = createDatabase(':memory:');
+  const now = new Date().toISOString();
+  const examInsert = db.prepare(`
+    INSERT INTO exams (id, user_id, day, status, started_at, ends_at, completed_at, total_count, correct_count)
+    VALUES (?, ?, 1, ?, ?, ?, ?, 90, 45)
+  `);
+  examInsert.run('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'user-a', 'completed', now, now, now);
+  examInsert.run('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'user-b', 'completed', now, now, now);
+  examInsert.run('cccccccc-cccc-4ccc-8ccc-cccccccccccc', null, 'completed', now, now, now);
+  const essayInsert = db.prepare(`
+    INSERT INTO essays (id, user_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)
+  `);
+  essayInsert.run('essay-a', 'user-a', 'Redação privada A', now, now);
+  essayInsert.run('essay-b', 'user-b', 'Redação privada B', now, now);
+  essayInsert.run('essay-legacy', null, 'Rascunho antigo', now, now);
+
+  const usersByToken = {
+    'token-a': { id: 'user-a', email: 'a@example.com', email_confirmed_at: now },
+    'token-b': { id: 'user-b', email: 'b@example.com', email_confirmed_at: now },
+    'token-unconfirmed': { id: 'user-c', email: 'c@example.com', email_confirmed_at: null },
+  };
+  const authClient = {
+    auth: {
+      async getUser(token) {
+        const user = usersByToken[token];
+        return user
+          ? { data: { user }, error: null }
+          : { data: { user: null }, error: { status: 401 } };
+      },
+    },
+  };
+  const server = createServer({
+    db,
+    requireAuth: true,
+    requireAdminToken: true,
+    adminToken: 'test-admin-token',
+    authClient,
+    supabaseUrl: 'https://auth.example.com',
+    supabaseAnonKey: 'public-test-key',
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  });
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const request = (url, token) => fetch(`${baseUrl}${url}`, {
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+  });
+
+  const config = await request('/api/auth/config');
+  assert.deepEqual(await config.json(), {
+    enabled: true,
+    supabaseUrl: 'https://auth.example.com',
+    supabaseAnonKey: 'public-test-key',
+  });
+  assert.equal((await request('/api/dashboard')).status, 401);
+  assert.equal((await request('/api/dashboard', 'invalid')).status, 401);
+  assert.equal((await request('/api/dashboard', 'token-unconfirmed')).status, 403);
+
+  const dashboardA = await (await request('/api/dashboard', 'token-a')).json();
+  assert.equal(dashboardA.completedCount, 1);
+  assert.deepEqual(dashboardA.completed.map((exam) => exam.id), ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa']);
+  const essaysA = await (await request('/api/essays', 'token-a')).json();
+  assert.deepEqual(essaysA.map((essay) => essay.id), ['essay-a']);
+  assert.equal((await request('/api/exams/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'token-a')).status, 404);
+  assert.equal((await request('/api/exams/cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'token-a')).status, 404);
+
+  const saveEssay = await fetch(`${baseUrl}/api/essays`, {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer token-a',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ title: 'Minha redação', content: 'Texto de teste.' }),
+  });
+  assert.equal(saveEssay.status, 200);
+  const { id: createdEssayId } = await saveEssay.json();
+  assert.equal(
+    db.prepare('SELECT user_id FROM essays WHERE id = ?').get(createdEssayId).user_id,
+    'user-a',
+  );
+
+  const examQuestions = [
+    ...Array.from({ length: 45 }, (_, index) => question(index + 1, 'linguagens')),
+    ...Array.from({ length: 45 }, (_, index) => question(index + 1, 'humanas')),
+  ];
+  const imported = await fetch(`${baseUrl}/api/admin/import`, {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer token-a',
+      'x-admin-token': 'test-admin-token',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      source: 'Fonte autorizada de teste',
+      licenseReference: 'Autorização de teste',
+      questions: examQuestions,
+    }),
+  });
+  assert.equal(imported.status, 200);
+  const createdExamResponse = await fetch(`${baseUrl}/api/exams`, {
+    method: 'POST',
+    headers: { authorization: 'Bearer token-a', 'content-type': 'application/json' },
+    body: JSON.stringify({ day: 1, language: 'espanhol' }),
+  });
+  assert.equal(createdExamResponse.status, 201);
+  const createdExam = await createdExamResponse.json();
+  assert.equal(
+    db.prepare('SELECT user_id FROM exams WHERE id = ?').get(createdExam.id).user_id,
+    'user-a',
+  );
+  assert.equal((await request(`/api/exams/${createdExam.id}`, 'token-b')).status, 404);
+
+  const overwriteEssay = await fetch(`${baseUrl}/api/essays`, {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer token-a',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ id: 'essay-b', title: 'Tentativa', content: 'Texto.' }),
+  });
+  assert.equal(overwriteEssay.status, 404);
+});
+
 test('adiciona sync_state em bancos Turso existentes', async (t) => {
   const previousUrl = process.env.TURSO_DATABASE_URL;
   const previousToken = process.env.TURSO_AUTH_TOKEN;
@@ -800,6 +926,30 @@ test('adiciona sync_state em bancos Turso existentes', async (t) => {
       error TEXT
     )
   `);
+  await legacyClient.execute(`
+    CREATE TABLE exams (
+      id TEXT PRIMARY KEY,
+      day INTEGER NOT NULL,
+      status TEXT NOT NULL,
+      started_at TEXT NOT NULL,
+      ends_at TEXT NOT NULL,
+      completed_at TEXT,
+      total_count INTEGER NOT NULL DEFAULT 90,
+      correct_count INTEGER,
+      results TEXT
+    )
+  `);
+  await legacyClient.execute(`
+    CREATE TABLE essays (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      prompt TEXT NOT NULL DEFAULT '',
+      motivation TEXT NOT NULL DEFAULT '',
+      content TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `);
   await legacyClient.close();
   legacyClient = null;
 
@@ -810,6 +960,8 @@ test('adiciona sync_state em bancos Turso existentes', async (t) => {
 
   const columns = await db.prepare('PRAGMA table_info(import_runs)').all();
   assert.equal(columns.find((column) => column.name === 'sync_state').dflt_value, "''");
+  assert.ok((await db.prepare('PRAGMA table_info(exams)').all()).some((column) => column.name === 'user_id'));
+  assert.ok((await db.prepare('PRAGMA table_info(essays)').all()).some((column) => column.name === 'user_id'));
 });
 
 test('runs imports and exam creation through the Turso-compatible database adapter', async (t) => {
