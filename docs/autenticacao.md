@@ -12,7 +12,7 @@ O banco de questões do ENEM continua compartilhado. Históricos que já existia
    - Defina **Site URL** como `https://clareia-rho.vercel.app`.
    - Adicione `https://clareia-rho.vercel.app/**` à lista de redirecionamentos permitidos.
    - Para desenvolvimento local, adicione também `http://localhost:3000/**`.
-4. Em **Authentication → Settings / Password Security**, configure no mínimo 12 caracteres e habilite proteção contra senhas comprometidas, se disponível.
+4. Em **Authentication → Settings / Password Security**, configure no mínimo 8 caracteres e exija letra maiúscula e símbolo, para que o Supabase aceite a regra aplicada no Clareia. Habilite proteção contra senhas comprometidas, se disponível.
 5. Em **Project Settings → API**, copie a **Project URL** e a chave pública **anon** (ou publishable). Não use nem compartilhe a `service_role` key.
 
 Para envio confiável de mensagens em produção, configure um provedor SMTP próprio em **Authentication → SMTP Settings**. O serviço de email padrão do Supabase tem limites de envio.

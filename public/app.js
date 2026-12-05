@@ -42,6 +42,7 @@ const state = {
   authMode: 'login',
   authEmail: '',
 };
+const PASSWORD_SPECIAL_CHARACTERS = new Set(Array.from("!@#$%^&*()_+-=[]{};':\"\\|<>?,./`~"));
 
 function escapeHtml(value = '') {
   return String(value).replace(/[&<>"']/g, (char) => ({
@@ -204,14 +205,21 @@ function renderAuth(mode = 'login', message = '') {
       <input type="email" name="email" autocomplete="email" maxlength="254" value="${escapeHtml(state.authEmail)}" required>
     </label>` : '';
   const passwordFields = showPassword ? `
-    <label class="auth-field">${passwordLabel}
-      <input type="password" name="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" ${mode === 'login' ? '' : 'minlength="12"'} required>
-      ${mode !== 'login' ? '<small>Use pelo menos 12 caracteres.</small>' : ''}
-    </label>
-    ${mode === 'signup' || mode === 'reset' ? `
-      <label class="auth-field">Confirme a senha
-        <input type="password" name="confirm-password" autocomplete="new-password" minlength="12" required>
-      </label>` : ''}` : '';
+    ${renderPasswordField({
+      id: 'auth-password',
+      name: 'password',
+      label: passwordLabel,
+      autocomplete: mode === 'login' ? 'current-password' : 'new-password',
+      minLength: mode === 'login' ? 0 : 8,
+      hint: mode === 'login' ? '' : 'Use 8 ou mais caracteres, com uma letra maiúscula e um símbolo.',
+    })}
+    ${mode === 'signup' || mode === 'reset' ? renderPasswordField({
+      id: 'auth-confirm-password',
+      name: 'confirm-password',
+      label: 'Confirme a senha',
+      autocomplete: 'new-password',
+      minLength: 8,
+    }) : ''}` : '';
   const messageMarkup = message ? `<div class="auth-message" role="status">${escapeHtml(message)}</div>` : '';
   let formMarkup = '';
   if (['login', 'signup', 'recover', 'reset'].includes(mode)) {
@@ -221,7 +229,7 @@ function renderAuth(mode = 'login', message = '') {
       recover: 'Enviar link de recuperação',
       reset: 'Salvar nova senha',
     }[mode];
-    formMarkup = `<form id="auth-form" class="auth-form" data-auth-mode="${mode}">
+    formMarkup = `<form id="auth-form" class="auth-form" data-auth-form-mode="${mode}">
       ${formFields}${passwordFields}
       <button class="button auth-submit" type="submit">${buttonLabel}</button>
     </form>`;
@@ -249,10 +257,30 @@ function renderAuth(mode = 'login', message = '') {
   updateAccountDisplay();
 }
 
+function renderPasswordField({ id, name, label, autocomplete, minLength, hint = '' }) {
+  const minimumLength = minLength ? `minlength="${minLength}"` : '';
+  return `<div class="auth-field">
+    <label for="${id}">${label}</label>
+    <div class="auth-password-control">
+      <input id="${id}" type="password" name="${name}" autocomplete="${autocomplete}" ${minimumLength} required>
+      <button class="auth-password-toggle" type="button" data-action="toggle-password" data-target="${id}" aria-controls="${id}" aria-label="Mostrar senha" aria-pressed="false">Mostrar</button>
+    </div>
+    ${hint ? `<small>${hint}</small>` : ''}
+  </div>`;
+}
+
+function validateNewPassword(password) {
+  if (password.length < 8) throw new Error('A senha precisa ter pelo menos 8 caracteres.');
+  if (!/[A-Z]/.test(password)) throw new Error('A senha precisa ter pelo menos uma letra maiúscula.');
+  if (![...PASSWORD_SPECIAL_CHARACTERS].some((character) => password.includes(character))) {
+    throw new Error('A senha precisa ter pelo menos um símbolo, como ! ou @.');
+  }
+}
+
 async function submitAuthForm(event) {
   event.preventDefault();
   const form = event.currentTarget;
-  const mode = form.dataset.authMode;
+  const mode = form.dataset.authFormMode;
   const submit = form.querySelector('button[type="submit"]');
   const email = form.elements.email?.value.trim().toLowerCase();
   const password = form.elements.password?.value;
@@ -274,7 +302,7 @@ async function submitAuthForm(event) {
       }
       activateUser(data.user);
     } else if (mode === 'signup') {
-      if (password.length < 12) throw new Error('A senha precisa ter pelo menos 12 caracteres.');
+      validateNewPassword(password);
       if (password !== form.elements['confirm-password'].value) throw new Error('As senhas não coincidem.');
       const { data, error } = await state.authClient.auth.signUp({
         email,
@@ -291,7 +319,7 @@ async function submitAuthForm(event) {
       if (error) throw new Error(error.message);
       renderAuth('check-email', 'Se esse email estiver cadastrado, você receberá um link para redefinir a senha.');
     } else if (mode === 'reset') {
-      if (password.length < 12) throw new Error('A senha precisa ter pelo menos 12 caracteres.');
+      validateNewPassword(password);
       if (password !== form.elements['confirm-password'].value) throw new Error('As senhas não coincidem.');
       const { data, error } = await state.authClient.auth.updateUser({ password });
       if (error) throw new Error(error.message);
@@ -1127,6 +1155,15 @@ document.addEventListener('click', async (event) => {
   const name = action.dataset.action;
   if (name === 'start-exam') await startExam(Number(action.dataset.day));
   else if (name === 'resume-exam') await resumeExam(action.dataset.id);
+  else if (name === 'toggle-password') {
+    const input = document.getElementById(action.dataset.target);
+    if (!input) return;
+    const showing = input.type === 'password';
+    input.type = showing ? 'text' : 'password';
+    action.textContent = showing ? 'Ocultar' : 'Mostrar';
+    action.setAttribute('aria-label', showing ? 'Ocultar senha' : 'Mostrar senha');
+    action.setAttribute('aria-pressed', String(showing));
+  }
   else if (name === 'toggle-theme') toggleTheme();
   else if (name === 'toggle-focus') { state.focusMode = !state.focusMode; renderExam(); }
   else if (name === 'answer') await saveAnswer(state.questionIndex + 1, { selectedAnswer: action.dataset.answer });
